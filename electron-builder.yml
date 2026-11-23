@@ -1,0 +1,42 @@
+appId: com.nexo.browser
+productName: Nexo
+copyright: Copyright © 2026 Nexo
+directories:
+  buildResources: resources
+  output: release
+files:
+  - out/**/*
+  - resources/icon.ico
+  - resources/icon.png
+  - '!tests/**'
+  - '!docs/**'
+extraResources:
+  - from: resources/icon.ico
+    to: icon.ico
+  - from: resources/icon.png
+    to: icon.png
+asar: true
+asarUnpack:
+  - node_modules/electron-chrome-extensions/**
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+  executableName: Nexo
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Nexo
+  uninstallDisplayName: Nexo
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
+  language: '3082'
+  artifactName: Nexo-Setup-${version}.exe
+  runAfterFinish: true
