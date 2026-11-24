@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   MANAGED_PERMISSIONS,
+  MAX_QUICK_LINKS_PER_PROFILE,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDE_PANEL_MAX_WIDTH,
@@ -317,6 +318,35 @@ export const toolsExportFileSchema = z.object({
     )
     .max(2000)
 })
+
+export const quickLinkItemSchema = z.object({
+  id: entityIdSchema,
+  name: z
+    .string()
+    .trim()
+    .min(1, 'El nombre del acceso rápido no puede estar vacío.')
+    .max(60, 'El nombre del acceso rápido no puede superar 60 caracteres.'),
+  description: z
+    .string()
+    .trim()
+    .max(80, 'La descripción no puede superar 80 caracteres.'),
+  url: z.string().trim().min(1).max(4096),
+  color: accentColorSchema,
+  favicon: z.string().max(4096).nullable()
+})
+
+export const quickLinksListSchema = z
+  .array(quickLinkItemSchema)
+  .max(MAX_QUICK_LINKS_PER_PROFILE)
+
+export const clearBrowsingDataPayloadSchema = z.object({
+  cache: z.boolean(),
+  cookies: z.boolean(),
+  siteStorage: z.boolean(),
+  history: z.boolean()
+})
+
+export const devToolsFocusConsoleSchema = z.boolean().optional()
 
 export function clampViewportBounds(
   bounds: ViewportBounds,

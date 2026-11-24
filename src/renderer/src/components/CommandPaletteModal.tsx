@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } fr
 import {
   Bookmark,
   Clock,
+  Code2,
   Compass,
   Download,
   Eye,
@@ -16,6 +17,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  Trash2,
   Wrench,
   Zap
 } from 'lucide-react'
@@ -62,6 +64,8 @@ export function CommandPaletteModal(): JSX.Element {
   const openHubModal = useBrowserStore((state) => state.openHubModal)
   const openExtensionsModal = useBrowserStore((state) => state.openExtensionsModal)
   const openSaveToolModal = useBrowserStore((state) => state.openSaveToolModal)
+  const toggleActiveTabDevTools = useBrowserStore((state) => state.toggleActiveTabDevTools)
+  const clearBrowsingData = useBrowserStore((state) => state.clearBrowsingData)
 
   const [query, setQuery] = useState<string>('')
   const [selectedIndex, setSelectedIndex] = useState<number>(0)
@@ -208,6 +212,32 @@ export function CommandPaletteModal(): JSX.Element {
         }
       },
       {
+        id: 'action:devtools',
+        category: 'action',
+        title: 'Inspeccionar página / Abrir consola (DevTools)',
+        subtitle: 'Elementos, Consola, Red y Almacenamiento de la pestaña activa',
+        keywords: 'inspeccionar consola devtools debug f12 desarrollador',
+        shortcut: 'F12',
+        run: async () => {
+          await toggleActiveTabDevTools(false)
+        }
+      },
+      {
+        id: 'action:clear-cache',
+        category: 'action',
+        title: 'Borrar caché del perfil activo ahora',
+        subtitle: 'Libera archivos temporales sin cerrar tus sesiones',
+        keywords: 'cache limpiar borrar datos temporales privacidad',
+        run: async () => {
+          await clearBrowsingData({
+            cache: true,
+            cookies: false,
+            siteStorage: false,
+            history: false
+          })
+        }
+      },
+      {
         id: 'action:performance',
         category: 'action',
         title: 'Configurar ahorro de memoria y rendimiento',
@@ -332,7 +362,9 @@ export function CommandPaletteModal(): JSX.Element {
     toggleTheme,
     openHubModal,
     openExtensionsModal,
-    openSaveToolModal
+    openSaveToolModal,
+    toggleActiveTabDevTools,
+    clearBrowsingData
   ])
 
   const filteredItems = useMemo<ExecutablePaletteItem[]>(() => {
@@ -459,6 +491,12 @@ export function CommandPaletteModal(): JSX.Element {
     }
     if (item.id === 'action:reopen-tab') {
       return <RotateCcw className="h-4 w-4 shrink-0 text-[#64748b] dark:text-[#94a3b8]" />
+    }
+    if (item.id === 'action:devtools') {
+      return <Code2 className="h-4 w-4 shrink-0 text-[#2563eb] dark:text-[#60a5fa]" />
+    }
+    if (item.id === 'action:clear-cache') {
+      return <Trash2 className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
     }
     if (item.id === 'action:tools-library' || item.id === 'action:save-current-tool') {
       return <Wrench className="h-4 w-4 shrink-0 text-[#2563eb] dark:text-[#60a5fa]" />

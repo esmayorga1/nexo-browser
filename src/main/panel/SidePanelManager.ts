@@ -289,7 +289,18 @@ export class SidePanelManager {
             ]
           : params.selectionText
             ? [{ label: 'Copiar', role: 'copy' as const }]
-            : [])
+            : []),
+        { type: 'separator' },
+        {
+          label: 'Inspeccionar',
+          click: () => {
+            if (webContents.isDestroyed()) return
+            if (!webContents.isDevToolsOpened()) {
+              webContents.openDevTools({ mode: 'detach', activate: true })
+            }
+            webContents.inspectElement(params.x, params.y)
+          }
+        }
       ])
       menu.popup({ window: mainWindow })
     })

@@ -27,6 +27,7 @@ import {
   permissionDecisionSchema,
   profileIdSchema,
   profileNameSchema,
+  quickLinksListSchema,
   searchEngineIdSchema,
   sidePanelWidthSchema,
   tabIdSchema,
@@ -72,7 +73,8 @@ const profileConfigSchema = z.object({
   searchEngineId: searchEngineIdSchema,
   autoSuspendMinutes: autoSuspendMinutesSchema.optional(),
   sidePanelUrl: z.string().max(4096).optional(),
-  sidePanelWidth: sidePanelWidthSchema.optional()
+  sidePanelWidth: sidePanelWidthSchema.optional(),
+  quickLinks: quickLinksListSchema.optional()
 })
 
 const persistedWorkspaceRecordSchema = z.object({

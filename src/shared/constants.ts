@@ -15,7 +15,43 @@ export const MAX_HISTORY_ENTRIES = 2000
 export const MAX_BOOKMARKS_PER_PROFILE = 2000
 export const MAX_TOOL_CATEGORIES_PER_PROFILE = 50
 export const MAX_TOOLS_PER_PROFILE = 1000
+export const MAX_QUICK_LINKS_PER_PROFILE = 12
 export const MAX_DOWNLOAD_RECORDS = 200
+
+export const DEFAULT_QUICK_LINKS = [
+  {
+    id: 'ql-google',
+    name: 'Google',
+    description: 'Buscador web',
+    url: 'https://www.google.com/',
+    color: '#2563eb',
+    favicon: 'https://www.google.com/favicon.ico'
+  },
+  {
+    id: 'ql-wikipedia',
+    name: 'Wikipedia',
+    description: 'Enciclopedia libre',
+    url: 'https://es.wikipedia.org/',
+    color: '#475569',
+    favicon: 'https://es.wikipedia.org/favicon.ico'
+  },
+  {
+    id: 'ql-github',
+    name: 'GitHub',
+    description: 'Código y proyectos',
+    url: 'https://github.com/',
+    color: '#7c3aed',
+    favicon: 'https://github.com/favicon.ico'
+  },
+  {
+    id: 'ql-mdn',
+    name: 'MDN Web Docs',
+    description: 'Documentación web',
+    url: 'https://developer.mozilla.org/es/',
+    color: '#0891b2',
+    favicon: 'https://developer.mozilla.org/favicon.ico'
+  }
+] as const
 
 export const DEFAULT_TOOL_CATEGORIES = [
   { id: 'cat-ia', name: 'Inteligencia Artificial', color: '#2563eb' },

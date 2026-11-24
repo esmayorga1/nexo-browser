@@ -860,6 +860,26 @@ export class TabManager {
     this.deps.onStateChanged()
   }
 
+  /**
+   * Abre o cierra las Herramientas para desarrolladores (DevTools / Consola) de la pestaña activa.
+   */
+  public toggleActiveTabDevTools(focusOnly = false): void {
+    const activeTab = this.getActiveManagedTab()
+    if (!activeTab || !this.isViewAlive(activeTab.view)) {
+      return
+    }
+    const wc = activeTab.view.webContents
+    if (wc.isDevToolsOpened()) {
+      if (focusOnly) {
+        wc.devToolsWebContents?.focus()
+      } else {
+        wc.closeDevTools()
+      }
+      return
+    }
+    wc.openDevTools({ mode: 'detach', activate: true })
+  }
+
   public togglePinTab(tabId: string): void {
     const profileId = this.getActiveProfileId()
     const workspaceId = this.deps.workspaceService.getActiveWorkspaceId(profileId)
@@ -1649,6 +1669,31 @@ export class TabManager {
           }
         )
       }
+
+      templateItems.push(
+        { type: 'separator' },
+        {
+          label: 'Inspeccionar',
+          click: () => {
+            if (webContents.isDestroyed()) return
+            if (!webContents.isDevToolsOpened()) {
+              webContents.openDevTools({ mode: 'detach', activate: true })
+            }
+            webContents.inspectElement(params.x, params.y)
+          }
+        },
+        {
+          label: 'Ver consola (DevTools)',
+          click: () => {
+            if (webContents.isDestroyed()) return
+            if (!webContents.isDevToolsOpened()) {
+              webContents.openDevTools({ mode: 'detach', activate: true })
+            } else {
+              webContents.devToolsWebContents?.focus()
+            }
+          }
+        }
+      )
 
       const builtMenu = Menu.buildFromTemplate(templateItems)
       for (const item of builtMenu.items) {

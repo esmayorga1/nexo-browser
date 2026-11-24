@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   autoSuspendMinutesSchema,
+  clearBrowsingDataPayloadSchema,
+  quickLinksListSchema,
   sidePanelNavigatePayloadSchema,
   sidePanelWidthSchema,
   suspendInactivePayloadSchema
@@ -135,5 +137,40 @@ describe('Fase 6 — Validación Zod de ahorro de memoria y panel lateral', () =
     expect(
       suspendInactivePayloadSchema.safeParse({ includeHiddenGroupsOnly: true }).success
     ).toBe(true)
+
+    expect(
+      quickLinksListSchema.safeParse([
+        {
+          id: 'ql-chatgpt',
+          name: 'ChatGPT',
+          description: 'Asistente IA',
+          url: 'https://chatgpt.com/',
+          color: '#059669',
+          favicon: 'https://chatgpt.com/favicon.ico'
+        }
+      ]).success
+    ).toBe(true)
+    expect(
+      quickLinksListSchema.safeParse([
+        {
+          id: 'ql-invalido',
+          name: '',
+          description: '',
+          url: 'https://chatgpt.com/',
+          color: '#059669',
+          favicon: null
+        }
+      ]).success
+    ).toBe(false)
+
+    expect(
+      clearBrowsingDataPayloadSchema.safeParse({
+        cache: true,
+        cookies: false,
+        siteStorage: false,
+        history: false
+      }).success
+    ).toBe(true)
+    expect(clearBrowsingDataPayloadSchema.safeParse({ cache: 'si' }).success).toBe(false)
   })
 })

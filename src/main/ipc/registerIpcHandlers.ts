@@ -5,6 +5,7 @@ import type {
   BookmarkActionResult,
   BrowserSnapshot,
   ChromeDiscoveryResult,
+  ClearBrowsingDataResult,
   DownloadActionResult,
   ExtensionActionResult,
   HistoryEntry,
@@ -23,12 +24,14 @@ import {
   addBookmarkPayloadSchema,
   addToolPayloadSchema,
   autoSuspendMinutesSchema,
+  clearBrowsingDataPayloadSchema,
   createProfilePayloadSchema,
   createTabGroupPayloadSchema,
   createTabPayloadSchema,
   createToolCategoryPayloadSchema,
   createWorkspacePayloadSchema,
   deleteTabGroupPayloadSchema,
+  devToolsFocusConsoleSchema,
   entityIdSchema,
   extensionIdSchema,
   groupIdSchema,
@@ -39,6 +42,7 @@ import {
   openExtensionPopupPayloadSchema,
   overlayVisibleSchema,
   profileIdSchema,
+  quickLinksListSchema,
   respondPermissionPayloadSchema,
   setPermissionRulePayloadSchema,
   sidePanelNavigatePayloadSchema,
@@ -249,6 +253,43 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       const minutes = autoSuspendMinutesSchema.parse(rawMinutes)
       await profileService.setActiveAutoSuspendMinutes(minutes)
       broadcastState()
+    }
+  )
+
+  ipcMain.handle(IPC_INVOKE.TAB_TOGGLE_DEVTOOLS, (event, rawFocusConsole?: unknown): void => {
+    assertAuthorizedSender(event, windowManager)
+    const focusConsole = devToolsFocusConsoleSchema.parse(rawFocusConsole)
+    tabManager.toggleActiveTabDevTools(Boolean(focusConsole))
+  })
+
+  ipcMain.handle(IPC_INVOKE.PRIVACY_GET_CACHE_SIZE, async (event): Promise<number> => {
+    assertAuthorizedSender(event, windowManager)
+    return profileService.getActiveCacheSize()
+  })
+
+  ipcMain.handle(
+    IPC_INVOKE.PRIVACY_CLEAR_DATA,
+    async (event, rawPayload: unknown): Promise<ClearBrowsingDataResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = clearBrowsingDataPayloadSchema.parse(rawPayload)
+      try {
+        const { clearedCacheBytes } = await profileService.clearActiveBrowsingData(payload)
+        if (payload.history) {
+          const activeProfileId = profileService.getActiveProfile().id
+          await historyService.clearProfile(activeProfileId)
+        }
+        broadcastState()
+        return {
+          ok: true,
+          clearedCacheBytes
+        }
+      } catch {
+        return {
+          ok: false,
+          clearedCacheBytes: 0,
+          error: 'No se pudieron borrar los datos de navegación seleccionados.'
+        }
+      }
     }
   )
 
@@ -485,6 +526,16 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
     tabManager.setOverlayVisible(visible)
     sidePanelManager.setOverlayVisible(visible)
   })
+
+  ipcMain.handle(
+    IPC_INVOKE.UI_SET_QUICK_LINKS,
+    async (event, rawQuickLinks: unknown): Promise<void> => {
+      assertAuthorizedSender(event, windowManager)
+      const quickLinks = quickLinksListSchema.parse(rawQuickLinks)
+      await profileService.setActiveQuickLinks(quickLinks)
+      broadcastState()
+    }
+  )
 
   ipcMain.handle(
     IPC_INVOKE.PROFILE_CREATE,

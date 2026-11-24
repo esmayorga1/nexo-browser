@@ -7,6 +7,8 @@ import type {
   BrowserCommandEvent,
   BrowserSnapshot,
   ChromeDiscoveryResult,
+  ClearBrowsingDataPayload,
+  ClearBrowsingDataResult,
   CreateProfilePayload,
   CreateTabGroupPayload,
   CreateTabPayload,
@@ -24,6 +26,7 @@ import type {
   NexoBridgeAPI,
   OpenExtensionPopupPayload,
   ProfileActionResult,
+  QuickLinkItem,
   RespondPermissionPayload,
   SetPermissionRulePayload,
   SidePanelNavigatePayload,
@@ -92,8 +95,17 @@ const api: NexoBridgeAPI = {
   suspendInactiveTabs: (payload?: SuspendInactivePayload): Promise<SuspendInactiveResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TAB_SUSPEND_INACTIVE, payload),
 
+  toggleActiveTabDevTools: (focusConsole?: boolean): Promise<void> =>
+    ipcRenderer.invoke(IPC_INVOKE.TAB_TOGGLE_DEVTOOLS, focusConsole),
+
   setAutoSuspendMinutes: (minutes: number): Promise<void> =>
     ipcRenderer.invoke(IPC_INVOKE.MEMORY_SET_AUTO_SUSPEND, minutes),
+
+  getCacheSize: (): Promise<number> =>
+    ipcRenderer.invoke(IPC_INVOKE.PRIVACY_GET_CACHE_SIZE),
+
+  clearBrowsingData: (payload: ClearBrowsingDataPayload): Promise<ClearBrowsingDataResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.PRIVACY_CLEAR_DATA, payload),
 
   toggleSidePanel: (open?: boolean): Promise<void> =>
     ipcRenderer.invoke(IPC_INVOKE.SIDE_PANEL_TOGGLE, open),
@@ -160,6 +172,9 @@ const api: NexoBridgeAPI = {
 
   setOverlayVisible: (visible: boolean): Promise<void> =>
     ipcRenderer.invoke(IPC_INVOKE.UI_SET_OVERLAY_VISIBLE, visible),
+
+  setQuickLinks: (quickLinks: QuickLinkItem[]): Promise<void> =>
+    ipcRenderer.invoke(IPC_INVOKE.UI_SET_QUICK_LINKS, quickLinks),
 
   createProfile: (payload: CreateProfilePayload): Promise<ProfileActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.PROFILE_CREATE, payload),

@@ -6,6 +6,7 @@ import {
   DEFAULT_PROFILE_ID,
   DEFAULT_PROFILE_NAME,
   DEFAULT_PROFILE_THEME,
+  DEFAULT_QUICK_LINKS,
   DEFAULT_SEARCH_ENGINE_ID,
   DEFAULT_SIDE_PANEL_URL,
   MAX_PROFILES,
@@ -15,11 +16,13 @@ import {
   SIDE_PANEL_MIN_WIDTH
 } from '@shared/constants'
 import type {
+  ClearBrowsingDataPayload,
   CreateProfilePayload,
   ProfileActionResult,
   ProfileConfig,
   ProfileRecord,
   ProfileSummary,
+  QuickLinkItem,
   ThemeMode,
   UpdateProfilePayload
 } from '@shared/types'
@@ -361,6 +364,119 @@ export class ProfileSessionService {
     }
     this.configs.set(record.id, nextConfig)
     await this.storage.saveProfileConfig(record.id, nextConfig)
+  }
+
+  public getActiveQuickLinks(): QuickLinkItem[] {
+    const config = this.configs.get(this.activeProfileId)
+    if (!config?.quickLinks) {
+      return DEFAULT_QUICK_LINKS.map((item) => ({ ...item }))
+    }
+    return config.quickLinks
+      .filter((item) => isAllowedRemoteUrl(item.url))
+      .map((item) => ({
+        ...item,
+        favicon: item.favicon && isAllowedRemoteUrl(item.favicon) ? item.favicon : null
+      }))
+  }
+
+  public async setActiveQuickLinks(rawLinks: QuickLinkItem[]): Promise<void> {
+    const record = this.findProfileRecord(this.activeProfileId)
+    if (!record) return
+
+    const sanitized: QuickLinkItem[] = []
+    for (const item of rawLinks) {
+      const trimmedUrl = item.url.trim()
+      const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedUrl)
+      const candidateUrl = hasScheme ? trimmedUrl : `https://${trimmedUrl}`
+      if (!isAllowedRemoteUrl(candidateUrl)) {
+        continue
+      }
+      let normalizedUrl = candidateUrl
+      let originFavicon: string | null = null
+      try {
+        const parsed = new URL(candidateUrl)
+        normalizedUrl = parsed.toString()
+        const autoFav = `${parsed.origin}/favicon.ico`
+        originFavicon = isAllowedRemoteUrl(autoFav) ? autoFav : null
+      } catch {
+        continue
+      }
+
+      const safeFavicon =
+        item.favicon && isAllowedRemoteUrl(item.favicon) ? item.favicon : originFavicon
+
+      sanitized.push({
+        id: item.id,
+        name: item.name.trim(),
+        description: item.description.trim(),
+        url: normalizedUrl,
+        color: item.color,
+        favicon: safeFavicon
+      })
+    }
+
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      quickLinks: sanitized
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+  }
+
+  public async getActiveCacheSize(): Promise<number> {
+    try {
+      const activeSession = this.getActiveSession()
+      return await activeSession.getCacheSize()
+    } catch {
+      return 0
+    }
+  }
+
+  public async clearActiveBrowsingData(
+    payload: ClearBrowsingDataPayload
+  ): Promise<{ clearedCacheBytes: number }> {
+    const activeSession = this.getActiveSession()
+    let clearedCacheBytes = 0
+
+    if (payload.cache) {
+      try {
+        clearedCacheBytes = await activeSession.getCacheSize()
+      } catch {
+        clearedCacheBytes = 0
+      }
+      await activeSession.clearCache()
+    }
+
+    const storages: Array<
+      | 'cookies'
+      | 'filesystem'
+      | 'indexdb'
+      | 'localstorage'
+      | 'shadercache'
+      | 'serviceworkers'
+      | 'cachestorage'
+    > = []
+
+    if (payload.cookies) {
+      storages.push('cookies')
+    }
+    if (payload.siteStorage) {
+      storages.push(
+        'localstorage',
+        'indexdb',
+        'serviceworkers',
+        'cachestorage',
+        'shadercache',
+        'filesystem'
+      )
+    }
+
+    if (storages.length > 0) {
+      await activeSession.clearStorageData({ storages })
+    }
+
+    return { clearedCacheBytes }
   }
 
   public async switchProfile(profileId: string): Promise<ProfileActionResult> {

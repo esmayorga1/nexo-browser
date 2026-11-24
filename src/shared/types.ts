@@ -75,12 +75,22 @@ export interface WorkspaceSummary {
   createdAt: number
 }
 
+export interface QuickLinkItem {
+  id: string
+  name: string
+  description: string
+  url: string
+  color: string
+  favicon: string | null
+}
+
 export interface ProfileConfig {
   theme: ThemeMode
   searchEngineId: SearchEngineId
   autoSuspendMinutes?: number
   sidePanelUrl?: string
   sidePanelWidth?: number
+  quickLinks?: QuickLinkItem[]
 }
 
 export interface ProfileRecord {
@@ -459,6 +469,19 @@ export interface SuspendInactiveResult {
   suspendedCount: number
 }
 
+export interface ClearBrowsingDataPayload {
+  cache: boolean
+  cookies: boolean
+  siteStorage: boolean
+  history: boolean
+}
+
+export interface ClearBrowsingDataResult {
+  ok: boolean
+  clearedCacheBytes: number
+  error?: string
+}
+
 export interface SidePanelNavigatePayload {
   input: string
 }
@@ -481,6 +504,7 @@ export interface BrowserSnapshot {
   workspaces: WorkspaceSummary[]
   theme: ThemeMode
   searchEngineId: SearchEngineId
+  quickLinks: QuickLinkItem[]
   isSidebarOpen: boolean
   sidebarWidth: number
 }
@@ -542,7 +566,10 @@ export interface NexoBridgeAPI {
   reopenClosedTab(): Promise<TabState | null>
   suspendTab(tabId: string): Promise<boolean>
   suspendInactiveTabs(payload?: SuspendInactivePayload): Promise<SuspendInactiveResult>
+  toggleActiveTabDevTools(focusConsole?: boolean): Promise<void>
   setAutoSuspendMinutes(minutes: number): Promise<void>
+  getCacheSize(): Promise<number>
+  clearBrowsingData(payload: ClearBrowsingDataPayload): Promise<ClearBrowsingDataResult>
   toggleSidePanel(open?: boolean): Promise<void>
   navigateSidePanel(payload: SidePanelNavigatePayload): Promise<NavigationResult>
   setSidePanelWidth(width: number): Promise<void>
@@ -566,6 +593,7 @@ export interface NexoBridgeAPI {
   setTheme(theme: ThemeMode): Promise<void>
   setSidebar(payload: SidebarUpdatePayload): Promise<void>
   setOverlayVisible(visible: boolean): Promise<void>
+  setQuickLinks(quickLinks: QuickLinkItem[]): Promise<void>
   createProfile(payload: CreateProfilePayload): Promise<ProfileActionResult>
   updateProfile(payload: UpdateProfilePayload): Promise<ProfileActionResult>
   deleteProfile(profileId: string): Promise<ProfileActionResult>

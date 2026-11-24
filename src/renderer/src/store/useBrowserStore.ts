@@ -7,6 +7,8 @@ import type {
   BrowserHubTab,
   BrowserSnapshot,
   ChromeDiscoveryResult,
+  ClearBrowsingDataPayload,
+  ClearBrowsingDataResult,
   CreateProfilePayload,
   CreateTabGroupPayload,
   CreateTabPayload,
@@ -20,6 +22,7 @@ import type {
   MoveTabPayload,
   NavigationResult,
   ProfileActionResult,
+  QuickLinkItem,
   RespondPermissionPayload,
   SetPermissionRulePayload,
   SidePanelNavigatePayload,
@@ -93,7 +96,10 @@ interface BrowserStoreState {
   reopenClosedTab: () => Promise<TabState | null>
   suspendTab: (tabId: string) => Promise<boolean>
   suspendInactiveTabs: (payload?: SuspendInactivePayload) => Promise<SuspendInactiveResult>
+  toggleActiveTabDevTools: (focusConsole?: boolean) => Promise<void>
   setAutoSuspendMinutes: (minutes: number) => Promise<void>
+  getCacheSize: () => Promise<number>
+  clearBrowsingData: (payload: ClearBrowsingDataPayload) => Promise<ClearBrowsingDataResult>
   toggleSidePanel: (open?: boolean) => Promise<void>
   navigateSidePanel: (payload: SidePanelNavigatePayload) => Promise<NavigationResult>
   setSidePanelWidth: (width: number) => Promise<void>
@@ -173,6 +179,7 @@ interface BrowserStoreState {
   toggleTheme: () => Promise<void>
   toggleSidebar: () => Promise<void>
   setSidebarWidth: (width: number, syncMain?: boolean) => Promise<void>
+  setQuickLinks: (quickLinks: QuickLinkItem[]) => Promise<void>
   clearAddressError: () => void
   openProfileModal: () => Promise<void>
   closeProfileModal: () => Promise<void>
@@ -344,10 +351,38 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     return api.suspendInactiveTabs(payload)
   },
 
+  toggleActiveTabDevTools: async (focusConsole) => {
+    const api = window.nexoAPI
+    if (!api) return
+    await api.toggleActiveTabDevTools(focusConsole)
+  },
+
   setAutoSuspendMinutes: async (minutes) => {
     const api = window.nexoAPI
     if (!api) return
     await api.setAutoSuspendMinutes(minutes)
+  },
+
+  getCacheSize: async () => {
+    const api = window.nexoAPI
+    if (!api) return 0
+    return api.getCacheSize()
+  },
+
+  clearBrowsingData: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) {
+      return {
+        ok: false,
+        clearedCacheBytes: 0,
+        error: 'Puente del navegador no disponible.'
+      }
+    }
+    const result = await api.clearBrowsingData(payload)
+    if (result.ok && payload.history) {
+      set({ historyEntries: [] })
+    }
+    return result
   },
 
   toggleSidePanel: async (open) => {
@@ -1253,6 +1288,17 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
         isOpen: currentSnapshot.isSidebarOpen,
         width: clamped
       })
+    }
+  },
+
+  setQuickLinks: async (quickLinks) => {
+    const api = window.nexoAPI
+    const currentSnapshot = get().snapshot
+    if (currentSnapshot) {
+      set({ snapshot: { ...currentSnapshot, quickLinks } })
+    }
+    if (api) {
+      await api.setQuickLinks(quickLinks)
     }
   },
 

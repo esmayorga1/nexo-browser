@@ -1181,6 +1181,7 @@ async function bootstrap(): Promise<void> {
       workspaces,
       theme: activeProfile.theme,
       searchEngineId: activeProfile.searchEngineId,
+      quickLinks: profileService.getActiveQuickLinks(),
       isSidebarOpen: config.isSidebarOpen,
       sidebarWidth: config.sidebarWidth
     }
@@ -1330,6 +1331,14 @@ async function bootstrap(): Promise<void> {
     onToggleSidePanel: () => {
       tabSwitcher.cancel()
       sidePanelManager.toggle()
+    },
+    onToggleDevTools: () => {
+      tabSwitcher.cancel()
+      tabManager.toggleActiveTabDevTools(false)
+    },
+    onOpenConsoleDevTools: () => {
+      tabSwitcher.cancel()
+      tabManager.toggleActiveTabDevTools(true)
     },
     onActivateTabByPosition: (position: number) => {
       tabSwitcher.cancel()

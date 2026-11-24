@@ -204,6 +204,14 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         keys: ['Ctrl', 'Shift', 'A'],
         description: 'Abrir o cerrar el panel lateral de IA / productividad'
+      },
+      {
+        keys: ['F12'],
+        description: 'Abrir o cerrar Inspector y DevTools (también Ctrl+Shift+I)'
+      },
+      {
+        keys: ['Ctrl', 'Shift', 'J'],
+        description: 'Abrir Consola de desarrollo de la página actual'
       }
     ]
   },
@@ -261,9 +269,18 @@ export function BrowserHubModal(): JSX.Element | null {
   )
   const suspendInactiveTabs = useBrowserStore((state) => state.suspendInactiveTabs)
   const setAutoSuspendMinutes = useBrowserStore((state) => state.setAutoSuspendMinutes)
+  const getCacheSize = useBrowserStore((state) => state.getCacheSize)
+  const clearBrowsingData = useBrowserStore((state) => state.clearBrowsingData)
   const clearHubActionError = useBrowserStore((state) => state.clearHubActionError)
 
   const [lastSuspendMessage, setLastSuspendMessage] = useState<string | null>(null)
+  const [cacheSizeBytes, setCacheSizeBytes] = useState<number | null>(null)
+  const [clearCacheChecked, setClearCacheChecked] = useState<boolean>(true)
+  const [clearCookiesChecked, setClearCookiesChecked] = useState<boolean>(false)
+  const [clearSiteStorageChecked, setClearSiteStorageChecked] = useState<boolean>(false)
+  const [clearHistoryChecked, setClearHistoryChecked] = useState<boolean>(false)
+  const [isClearingData, setIsClearingData] = useState<boolean>(false)
+  const [lastClearMessage, setLastClearMessage] = useState<string | null>(null)
 
   // Estado local de Historial
   const [historyQuery, setHistoryQuery] = useState<string>('')
@@ -311,6 +328,18 @@ export function BrowserHubModal(): JSX.Element | null {
       window.clearTimeout(timer)
     }
   }, [isHubModalOpen, hubActiveTab, historyQuery, loadHistory])
+
+  // Consultar el tamaño actual de la caché al abrir la pestaña Rendimiento
+  useEffect(() => {
+    if (!isHubModalOpen || hubActiveTab !== 'performance') return
+    let active = true
+    void getCacheSize().then((bytes) => {
+      if (active) setCacheSizeBytes(bytes)
+    })
+    return () => {
+      active = false
+    }
+  }, [isHubModalOpen, hubActiveTab, getCacheSize])
 
   const bookmarkFolders = useMemo(() => {
     const folderSet = new Set<string>()
@@ -1325,6 +1354,174 @@ export function BrowserHubModal(): JSX.Element | null {
                     )
                   })}
                 </div>
+              </div>
+
+              {/* Limpieza de caché y datos de navegación del perfil activo */}
+              <div className="rounded-xl border border-[#e2e5ec] bg-[#ffffff] p-4 dark:border-[#2a303d] dark:bg-[#1b202b]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#111827] dark:text-[#f3f4f6]">
+                      Borrar caché y datos de navegación
+                    </h3>
+                    <p className="mt-1 text-xs text-[#64748b] dark:text-[#94a3b8]">
+                      Aplica únicamente al perfil activo ({activeProfileName}). Borrar solo la caché mantiene tus sesiones iniciadas intactas.
+                    </p>
+                  </div>
+
+                  <span className="shrink-0 rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11px] font-semibold text-[#334155] dark:border-[#2a303d] dark:bg-[#141824] dark:text-[#cbd5e1]">
+                    Caché actual: {cacheSizeBytes === null ? 'Calculando...' : formatBytes(cacheSizeBytes)}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#e8ecf4] bg-[#f8f9fc] p-2.5 text-xs dark:border-[#262d3d] dark:bg-[#141824]">
+                    <input
+                      type="checkbox"
+                      checked={clearCacheChecked}
+                      onChange={(event) => setClearCacheChecked(event.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563eb]"
+                    />
+                    <span>
+                      <span className="block font-medium text-[#111827] dark:text-[#f3f4f6]">
+                        Caché de imágenes y archivos
+                      </span>
+                      <span className="text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        Libera espacio y fuerza recarga limpia de recursos web.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#e8ecf4] bg-[#f8f9fc] p-2.5 text-xs dark:border-[#262d3d] dark:bg-[#141824]">
+                    <input
+                      type="checkbox"
+                      checked={clearCookiesChecked}
+                      onChange={(event) => setClearCookiesChecked(event.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563eb]"
+                    />
+                    <span>
+                      <span className="block font-medium text-[#111827] dark:text-[#f3f4f6]">
+                        Cookies y sesiones activas
+                      </span>
+                      <span className="text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        Cerrará la sesión en la mayoría de los sitios web de este perfil.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#e8ecf4] bg-[#f8f9fc] p-2.5 text-xs dark:border-[#262d3d] dark:bg-[#141824]">
+                    <input
+                      type="checkbox"
+                      checked={clearSiteStorageChecked}
+                      onChange={(event) => setClearSiteStorageChecked(event.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563eb]"
+                    />
+                    <span>
+                      <span className="block font-medium text-[#111827] dark:text-[#f3f4f6]">
+                        Almacenamiento local de sitios
+                      </span>
+                      <span className="text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        Limpia localStorage, IndexedDB, CacheStorage y Service Workers.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#e8ecf4] bg-[#f8f9fc] p-2.5 text-xs dark:border-[#262d3d] dark:bg-[#141824]">
+                    <input
+                      type="checkbox"
+                      checked={clearHistoryChecked}
+                      onChange={(event) => setClearHistoryChecked(event.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2563eb]"
+                    />
+                    <span>
+                      <span className="block font-medium text-[#111827] dark:text-[#f3f4f6]">
+                        Historial de navegación
+                      </span>
+                      <span className="text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        Elimina las páginas visitadas registradas en este perfil.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isClearingData}
+                    onClick={async () => {
+                      setIsClearingData(true)
+                      setLastClearMessage(null)
+                      try {
+                        const res = await clearBrowsingData({
+                          cache: true,
+                          cookies: false,
+                          siteStorage: false,
+                          history: false
+                        })
+                        if (res.ok) {
+                          const refreshed = await getCacheSize()
+                          setCacheSizeBytes(refreshed)
+                          setLastClearMessage(
+                            `Caché borrada correctamente (${formatBytes(res.clearedCacheBytes)} liberados). Tus sesiones siguen intactas.`
+                          )
+                        }
+                      } finally {
+                        setIsClearingData(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1d4ed8] disabled:opacity-60 dark:bg-[#3b82f6] dark:hover:bg-[#2563eb]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Borrar solo caché ahora</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      isClearingData ||
+                      (!clearCacheChecked &&
+                        !clearCookiesChecked &&
+                        !clearSiteStorageChecked &&
+                        !clearHistoryChecked)
+                    }
+                    onClick={async () => {
+                      setIsClearingData(true)
+                      setLastClearMessage(null)
+                      try {
+                        const res = await clearBrowsingData({
+                          cache: clearCacheChecked,
+                          cookies: clearCookiesChecked,
+                          siteStorage: clearSiteStorageChecked,
+                          history: clearHistoryChecked
+                        })
+                        if (res.ok) {
+                          const refreshed = await getCacheSize()
+                          setCacheSizeBytes(refreshed)
+                          const labels: string[] = []
+                          if (clearCacheChecked) {
+                            labels.push(`caché (${formatBytes(res.clearedCacheBytes)})`)
+                          }
+                          if (clearCookiesChecked) labels.push('cookies')
+                          if (clearSiteStorageChecked) labels.push('almacenamiento local')
+                          if (clearHistoryChecked) labels.push('historial')
+                          setLastClearMessage(
+                            `Datos borrados correctamente: ${labels.join(', ')}.`
+                          )
+                        }
+                      } finally {
+                        setIsClearingData(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-500/35 dark:bg-rose-950/35 dark:text-rose-300 dark:hover:bg-rose-950/55"
+                  >
+                    <span>Limpiar seleccionados</span>
+                  </button>
+                </div>
+
+                {lastClearMessage && (
+                  <p className="mt-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {lastClearMessage}
+                  </p>
+                )}
               </div>
             </div>
           )}

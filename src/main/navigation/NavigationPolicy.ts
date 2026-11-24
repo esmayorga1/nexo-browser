@@ -109,6 +109,8 @@ export interface BrowserShortcutCallbacks {
   onToggleBookmark: () => void
   onOpenCommandPalette?: () => void
   onToggleSidePanel?: () => void
+  onToggleDevTools?: () => void
+  onOpenConsoleDevTools?: () => void
   onActivateTabByPosition: (position: number) => void
   isTabSwitcherActive?: () => boolean
   onTabSwitcherArrow?: (direction: 'left' | 'right' | 'up' | 'down') => void
@@ -323,6 +325,21 @@ export function attachBrowserShortcuts(
     if (hasPrimaryModifier && input.shift && keyLower === 'a') {
       event.preventDefault()
       callbacks.onToggleSidePanel?.()
+      return
+    }
+
+    if (
+      (!input.control && !input.meta && !input.alt && !input.shift && input.key === 'F12') ||
+      (hasPrimaryModifier && input.shift && keyLower === 'i')
+    ) {
+      event.preventDefault()
+      callbacks.onToggleDevTools?.()
+      return
+    }
+
+    if (hasPrimaryModifier && input.shift && (keyLower === 'j' || keyLower === 'c')) {
+      event.preventDefault()
+      callbacks.onOpenConsoleDevTools?.()
       return
     }
 
