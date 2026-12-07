@@ -20,7 +20,9 @@
     "ext:typecheck": "tsc --noEmit -p extension/tsconfig.json",
     "profile-host:build": "dotnet build native/profile-manager/Nexo.ProfileManager.sln -c Release -m:1",
     "profile-host:test": "dotnet run --project native/profile-manager/Nexo.ProfileHost.Tests/Nexo.ProfileHost.Tests.csproj -c Release",
-    "profile-host:package": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/profile-manager/build-package.ps1"
+    "profile-host:package": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/profile-manager/build-package.ps1",
+    "git:sync": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/git/sync-branches.ps1",
+    "git:promote": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/git/promote-dev-to-main.ps1"
   },
   "dependencies": {
     "electron-chrome-extensions": "^4.10.0",

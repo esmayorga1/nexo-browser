@@ -1,0 +1,51 @@
+name: CI — Verificación de ramas dev y main
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+jobs:
+  verify-web-and-extension:
+    name: TypeScript, Extensión MV3 y Vitest
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Verificar tipos (Electron y Extensión)
+        run: |
+          npm run typecheck
+          npm run ext:typecheck
+
+      - name: Compilar extensión Chrome MV3
+        run: npm run ext:build
+
+      - name: Ejecutar pruebas unitarias (Vitest)
+        run: npm test
+
+  verify-native-profile-host:
+    name: Profile Manager Host (.NET 8 Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Compilar solución .NET 8
+        run: dotnet build native/profile-manager/Nexo.ProfileManager.sln -c Release -m:1
+
+      - name: Ejecutar pruebas automatizadas .NET 8
+        run: dotnet run --project native/profile-manager/Nexo.ProfileHost.Tests/Nexo.ProfileHost.Tests.csproj -c Release --no-build
