@@ -236,12 +236,12 @@ export function App(): JSX.Element {
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              title="Abrir paleta de comandos (Ctrl+K) — pestañas, colecciones, herramientas..."
+              title="Abrir herramientas y comandos rápidos (Ctrl+K)"
               className="inline-flex h-7 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-[#f1f4f9] px-2.5 text-[11.5px] text-[#64748b] transition-colors hover:bg-[#e6ebf3] hover:text-[#334155] dark:bg-[#10131c] dark:text-[#94a3b8] dark:hover:bg-[#1c2231] dark:hover:text-[#e2e8f0]"
             >
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 <Search className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                <span className="truncate">Buscar o comando...</span>
+                <span className="truncate">Herramientas o comandos...</span>
               </span>
               <kbd className="shrink-0 rounded bg-white/80 px-1 py-0.5 text-[9.5px] font-medium text-[#64748b] shadow-2xs dark:bg-white/10 dark:text-[#94a3b8]">
                 Ctrl+K
