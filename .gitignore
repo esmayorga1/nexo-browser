@@ -7,5 +7,6 @@ coverage/
 *.log
 *.tsbuildinfo
 nexo-herramientas-*.json
+nexo-respaldo-*.json
 .DS_Store
 Thumbs.db

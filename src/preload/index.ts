@@ -27,6 +27,8 @@ import type {
   OpenExtensionPopupPayload,
   ProfileActionResult,
   QuickLinkItem,
+  ReorderToolCategoryPayload,
+  ReorderToolPayload,
   RespondPermissionPayload,
   SetPermissionRulePayload,
   SidePanelNavigatePayload,
@@ -43,6 +45,8 @@ import type {
   ToolCategoryActionResult,
   ToolsExportResult,
   ToolsImportResult,
+  FullBackupExportResult,
+  FullBackupImportResult,
   UpdateBookmarkPayload,
   UpdateProfilePayload,
   UpdateTabGroupPayload,
@@ -241,6 +245,11 @@ const api: NexoBridgeAPI = {
   deleteToolCategory: (categoryId: string): Promise<ToolCategoryActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TOOL_CATEGORY_DELETE, categoryId),
 
+  reorderToolCategory: (
+    payload: ReorderToolCategoryPayload
+  ): Promise<ToolCategoryActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.TOOL_CATEGORY_REORDER, payload),
+
   addTool: (payload: AddToolPayload): Promise<ToolActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TOOL_ADD, payload),
 
@@ -250,11 +259,20 @@ const api: NexoBridgeAPI = {
   removeTool: (toolId: string): Promise<ToolActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TOOL_REMOVE, toolId),
 
+  reorderTool: (payload: ReorderToolPayload): Promise<ToolActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.TOOL_REORDER, payload),
+
   exportToolsLibrary: (): Promise<ToolsExportResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TOOL_EXPORT),
 
   importToolsLibrary: (): Promise<ToolsImportResult> =>
     ipcRenderer.invoke(IPC_INVOKE.TOOL_IMPORT),
+
+  exportFullBackup: (): Promise<FullBackupExportResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.BACKUP_EXPORT_FULL),
+
+  importFullBackup: (): Promise<FullBackupImportResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.BACKUP_IMPORT_FULL),
 
   pauseDownload: (downloadId: string): Promise<DownloadActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.DOWNLOAD_PAUSE, downloadId),

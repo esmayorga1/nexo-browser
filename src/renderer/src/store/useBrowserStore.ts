@@ -23,6 +23,8 @@ import type {
   NavigationResult,
   ProfileActionResult,
   QuickLinkItem,
+  ReorderToolCategoryPayload,
+  ReorderToolPayload,
   RespondPermissionPayload,
   SetPermissionRulePayload,
   SidePanelNavigatePayload,
@@ -36,6 +38,8 @@ import type {
   ToolCategoryActionResult,
   ToolsExportResult,
   ToolsImportResult,
+  FullBackupExportResult,
+  FullBackupImportResult,
   UpdateBookmarkPayload,
   UpdateProfilePayload,
   UpdateTabGroupPayload,
@@ -117,6 +121,8 @@ interface BrowserStoreState {
   addTool: (payload: AddToolPayload) => Promise<ToolActionResult>
   updateTool: (payload: UpdateToolPayload) => Promise<ToolActionResult>
   removeTool: (toolId: string) => Promise<ToolActionResult>
+  reorderTool: (payload: ReorderToolPayload) => Promise<ToolActionResult>
+  reorderToolCategory: (payload: ReorderToolCategoryPayload) => Promise<ToolCategoryActionResult>
   exportToolsLibrary: () => Promise<ToolsExportResult>
   importToolsLibrary: () => Promise<ToolsImportResult>
   selectTabSwitcherItem: (tabId: string) => Promise<void>
@@ -176,6 +182,8 @@ interface BrowserStoreState {
   setPermissionRule: (payload: SetPermissionRulePayload) => Promise<void>
   removePermissionRule: (ruleId: string) => Promise<void>
   clearHubActionError: () => void
+  exportFullBackup: () => Promise<FullBackupExportResult>
+  importFullBackup: () => Promise<FullBackupImportResult>
   toggleTheme: () => Promise<void>
   toggleSidebar: () => Promise<void>
   setSidebarWidth: (width: number, syncMain?: boolean) => Promise<void>
@@ -540,6 +548,12 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     return api.deleteToolCategory(categoryId)
   },
 
+  reorderToolCategory: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de herramientas no disponible.' }
+    return api.reorderToolCategory(payload)
+  },
+
   addTool: async (payload) => {
     const api = window.nexoAPI
     if (!api) return { ok: false, error: 'Servicio de herramientas no disponible.' }
@@ -556,6 +570,12 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     const api = window.nexoAPI
     if (!api) return { ok: false, error: 'Servicio de herramientas no disponible.' }
     return api.removeTool(toolId)
+  },
+
+  reorderTool: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de herramientas no disponible.' }
+    return api.reorderTool(payload)
   },
 
   exportToolsLibrary: async () => {
@@ -1414,5 +1434,21 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
 
   clearProfileActionError: () => {
     set({ profileActionError: null })
+  },
+
+  exportFullBackup: async () => {
+    const api = window.nexoAPI
+    if (!api) {
+      return { ok: false, error: 'Servicio de respaldo no disponible.' }
+    }
+    return api.exportFullBackup()
+  },
+
+  importFullBackup: async () => {
+    const api = window.nexoAPI
+    if (!api) {
+      return { ok: false, error: 'Servicio de respaldo no disponible.' }
+    }
+    return api.importFullBackup()
   }
 }))

@@ -1,10 +1,13 @@
-import { useMemo, useState, type FormEvent, type JSX } from 'react'
+import { useMemo, useState, type DragEvent, type FormEvent, type JSX } from 'react'
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
   Download,
   ExternalLink,
   FolderPlus,
   Globe,
+  GripVertical,
   PanelRight,
   Pencil,
   Plus,
@@ -17,6 +20,11 @@ import {
 import { GROUP_COLORS } from '@shared/constants'
 import type { ToolItem } from '@shared/types'
 import { useBrowserStore } from '@renderer/store/useBrowserStore'
+
+const DESKTOP_TOOL_DRAG_MIME = 'application/x-nexo-desktop-tool-id'
+const DESKTOP_CAT_DRAG_MIME = 'application/x-nexo-desktop-cat-id'
+
+type DropPosition = 'before' | 'after'
 
 function extractHost(rawUrl: string): string {
   try {
@@ -60,7 +68,9 @@ export function ToolsHubSection(): JSX.Element {
   const createToolCategory = useBrowserStore((state) => state.createToolCategory)
   const updateToolCategory = useBrowserStore((state) => state.updateToolCategory)
   const deleteToolCategory = useBrowserStore((state) => state.deleteToolCategory)
+  const reorderToolCategory = useBrowserStore((state) => state.reorderToolCategory)
   const removeTool = useBrowserStore((state) => state.removeTool)
+  const reorderTool = useBrowserStore((state) => state.reorderTool)
   const exportToolsLibrary = useBrowserStore((state) => state.exportToolsLibrary)
   const importToolsLibrary = useBrowserStore((state) => state.importToolsLibrary)
   const navigateSidePanel = useBrowserStore((state) => state.navigateSidePanel)
@@ -72,6 +82,17 @@ export function ToolsHubSection(): JSX.Element {
 
   const [query, setQuery] = useState<string>('')
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL')
+  const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
+  const [draggingCatId, setDraggingCatId] = useState<string | null>(null)
+  const [catDropTarget, setCatDropTarget] = useState<{
+    catId: string
+    position: DropPosition
+  } | null>(null)
+  const [draggingToolId, setDraggingToolId] = useState<string | null>(null)
+  const [toolDropTarget, setToolDropTarget] = useState<{
+    toolId: string
+    position: DropPosition
+  } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [isTransferring, setIsTransferring] = useState<boolean>(false)
@@ -365,21 +386,71 @@ export function ToolsHubSection(): JSX.Element {
           {categories.map((cat) => {
             const isSelected = selectedCategoryId === cat.id
             const count = countByCategory.get(cat.id) ?? 0
+            const isDraggingCat = draggingCatId === cat.id
+            const catDropPos = catDropTarget?.catId === cat.id ? catDropTarget.position : null
+
             return (
               <button
                 key={cat.id}
                 type="button"
+                draggable
+                onDragStart={(event: DragEvent<HTMLButtonElement>) => {
+                  event.dataTransfer.effectAllowed = 'move'
+                  event.dataTransfer.setData(DESKTOP_CAT_DRAG_MIME, cat.id)
+                  setDraggingCatId(cat.id)
+                }}
+                onDragEnd={() => {
+                  setDraggingCatId(null)
+                  setCatDropTarget(null)
+                }}
+                onDragOver={(event: DragEvent<HTMLButtonElement>) => {
+                  if (!draggingCatId || draggingCatId === cat.id) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  const midX = rect.left + rect.width / 2
+                  setCatDropTarget({
+                    catId: cat.id,
+                    position: event.clientX < midX ? 'before' : 'after'
+                  })
+                }}
+                onDragLeave={() => {
+                  if (catDropTarget?.catId === cat.id) setCatDropTarget(null)
+                }}
+                onDrop={(event: DragEvent<HTMLButtonElement>) => {
+                  event.preventDefault()
+                  const draggedId =
+                    event.dataTransfer.getData(DESKTOP_CAT_DRAG_MIME) || draggingCatId
+                  const pos: DropPosition = catDropPos ?? 'after'
+                  setDraggingCatId(null)
+                  setCatDropTarget(null)
+                  if (draggedId && draggedId !== cat.id) {
+                    void reorderToolCategory({
+                      draggedCategoryId: draggedId,
+                      targetCategoryId: cat.id,
+                      position: pos
+                    })
+                  }
+                }}
                 onClick={() => {
                   setSelectedCategoryId(cat.id)
                   setEditingCatId(null)
                 }}
+                title={`${cat.name} (${count}) · Arrastra para cambiar el orden`}
                 className={[
-                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                  'relative inline-flex cursor-grab select-none items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all active:cursor-grabbing',
                   isSelected
                     ? 'border-[#2563eb] bg-[#eff4ff] text-[#1d4ed8] dark:border-[#3b82f6] dark:bg-[#2563eb]/20 dark:text-[#93c5fd]'
-                    : 'border-[#e2e5ec] bg-[#ffffff] text-[#475569] hover:border-[#cfd6e4] hover:text-[#111827] dark:border-[#2a303d] dark:bg-[#1b202b] dark:text-[#cbd5e1] dark:hover:border-[#3a4358]'
+                    : 'border-[#e2e5ec] bg-[#ffffff] text-[#475569] hover:border-[#cfd6e4] hover:text-[#111827] dark:border-[#2a303d] dark:bg-[#1b202b] dark:text-[#cbd5e1] dark:hover:border-[#3a4358]',
+                  isDraggingCat ? 'opacity-40' : ''
                 ].join(' ')}
               >
+                {catDropPos === 'before' && (
+                  <span className="pointer-events-none absolute top-1 bottom-1 -left-1.5 w-0.5 rounded-full bg-[#2563eb] dark:bg-[#60a5fa]" />
+                )}
+                {catDropPos === 'after' && (
+                  <span className="pointer-events-none absolute top-1 -right-1.5 bottom-1 w-0.5 rounded-full bg-[#2563eb] dark:bg-[#60a5fa]" />
+                )}
                 <span
                   aria-hidden="true"
                   style={{ backgroundColor: cat.color }}
@@ -429,6 +500,51 @@ export function ToolsHubSection(): JSX.Element {
             </div>
 
             <div className="flex items-center gap-1">
+              {(() => {
+                const catIdx = categories.findIndex((c) => c.id === selectedCategory.id)
+                const prevCat = catIdx > 0 ? categories[catIdx - 1] : null
+                const nextCat =
+                  catIdx >= 0 && catIdx < categories.length - 1 ? categories[catIdx + 1] : null
+                return (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!prevCat}
+                      onClick={() => {
+                        if (prevCat) {
+                          void reorderToolCategory({
+                            draggedCategoryId: selectedCategory.id,
+                            targetCategoryId: prevCat.id,
+                            position: 'before'
+                          })
+                        }
+                      }}
+                      title="Mover categoría hacia la izquierda"
+                      className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#475569] hover:bg-[#e8edf5] hover:text-[#111827] disabled:opacity-35 dark:text-[#cbd5e1] dark:hover:bg-[#23293a]"
+                    >
+                      <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!nextCat}
+                      onClick={() => {
+                        if (nextCat) {
+                          void reorderToolCategory({
+                            draggedCategoryId: selectedCategory.id,
+                            targetCategoryId: nextCat.id,
+                            position: 'after'
+                          })
+                        }
+                      }}
+                      title="Mover categoría hacia la derecha"
+                      className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#475569] hover:bg-[#e8edf5] hover:text-[#111827] disabled:opacity-35 dark:text-[#cbd5e1] dark:hover:bg-[#23293a]"
+                    >
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </>
+                )
+              })()}
+
               <button
                 type="button"
                 onClick={() => {
@@ -631,114 +747,229 @@ export function ToolsHubSection(): JSX.Element {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredTools.map((tool) => {
-            const category = categoryById.get(tool.categoryId)
-            const host = extractHost(tool.url)
-            return (
-              <div
-                key={tool.id}
-                onClick={() => void handleOpenTool(tool)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
+        <div className="space-y-2.5">
+          <div className="grid select-none grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredTools.map((tool, idx) => {
+              const category = categoryById.get(tool.categoryId)
+              const host = extractHost(tool.url)
+              const isSelected = selectedToolId === tool.id
+              const isDragging = draggingToolId === tool.id
+              const dropPos = toolDropTarget?.toolId === tool.id ? toolDropTarget.position : null
+              const prevTool = idx > 0 ? filteredTools[idx - 1] : null
+              const nextTool = idx < filteredTools.length - 1 ? filteredTools[idx + 1] : null
+
+              return (
+                <div
+                  key={tool.id}
+                  draggable
+                  onDragStart={(event: DragEvent<HTMLDivElement>) => {
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData(DESKTOP_TOOL_DRAG_MIME, tool.id)
+                    setDraggingToolId(tool.id)
+                  }}
+                  onDragEnd={() => {
+                    setDraggingToolId(null)
+                    setToolDropTarget(null)
+                  }}
+                  onDragOver={(event: DragEvent<HTMLDivElement>) => {
+                    if (!draggingToolId || draggingToolId === tool.id) return
                     event.preventDefault()
-                    void handleOpenTool(tool)
+                    event.dataTransfer.dropEffect = 'move'
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const midX = rect.left + rect.width / 2
+                    setToolDropTarget({
+                      toolId: tool.id,
+                      position: event.clientX < midX ? 'before' : 'after'
+                    })
+                  }}
+                  onDragLeave={() => {
+                    if (toolDropTarget?.toolId === tool.id) setToolDropTarget(null)
+                  }}
+                  onDrop={(event: DragEvent<HTMLDivElement>) => {
+                    event.preventDefault()
+                    const draggedId =
+                      event.dataTransfer.getData(DESKTOP_TOOL_DRAG_MIME) || draggingToolId
+                    const pos: DropPosition = dropPos ?? 'after'
+                    setDraggingToolId(null)
+                    setToolDropTarget(null)
+                    if (draggedId && draggedId !== tool.id) {
+                      void reorderTool({
+                        draggedToolId: draggedId,
+                        targetToolId: tool.id,
+                        position: pos
+                      })
+                    }
+                  }}
+                  onClick={() =>
+                    setSelectedToolId((prev) => (prev === tool.id ? null : tool.id))
                   }
-                }}
-                className="group relative flex cursor-pointer flex-col justify-between gap-3 rounded-xl border border-[#e2e5ec] bg-[#ffffff] p-3.5 text-left transition-all duration-150 hover:border-[#2563eb]/50 hover:shadow-[0_6px_20px_-10px_rgba(37,99,235,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] dark:border-[#2a303d] dark:bg-[#1b202b] dark:hover:border-[#3b82f6]/60 dark:hover:bg-[#1f2535]"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#e8ecf4] bg-[#f8f9fc] dark:border-[#2a3142] dark:bg-[#141824]">
-                        <ToolFavicon favicon={tool.favicon} name={tool.name} />
+                  onDoubleClick={() => void handleOpenTool(tool)}
+                  title="Clic para seleccionar · Doble clic o botón Abrir para ir al sitio · Arrastra para reordenar"
+                  className={[
+                    'group relative flex cursor-grab flex-col justify-between gap-3 rounded-xl border p-3.5 text-left transition-all duration-150 active:cursor-grabbing',
+                    isSelected
+                      ? 'border-[#2563eb]/60 bg-[#f8fbff] shadow-[0_6px_20px_-10px_rgba(37,99,235,0.28)] dark:border-[#3b82f6]/60 dark:bg-[#1e2638]'
+                      : 'border-[#e2e5ec] bg-[#ffffff] hover:border-[#cfd6e4] dark:border-[#2a303d] dark:bg-[#1b202b] dark:hover:border-[#3a4358]',
+                    isDragging ? 'opacity-40' : ''
+                  ].join(' ')}
+                >
+                  {dropPos === 'before' && (
+                    <span className="pointer-events-none absolute top-2 bottom-2 -left-1.5 w-1 rounded-full bg-[#2563eb] dark:bg-[#60a5fa]" />
+                  )}
+                  {dropPos === 'after' && (
+                    <span className="pointer-events-none absolute top-2 -right-1.5 bottom-2 w-1 rounded-full bg-[#2563eb] dark:bg-[#60a5fa]" />
+                  )}
+
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <GripVertical
+                          className="h-3.5 w-3.5 shrink-0 text-[#94a3b8] opacity-40 transition-opacity group-hover:opacity-100"
+                          aria-hidden="true"
+                        />
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#e8ecf4] bg-[#f8f9fc] dark:border-[#2a3142] dark:bg-[#141824]">
+                          <ToolFavicon favicon={tool.favicon} name={tool.name} />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="truncate text-[13px] font-semibold text-[#0f172a] dark:text-[#f8fafc]">
+                            {tool.name}
+                          </h4>
+                          <p className="truncate text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                            {host}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="truncate text-[13px] font-semibold text-[#0f172a] group-hover:text-[#2563eb] dark:text-[#f8fafc] dark:group-hover:text-[#60a5fa]">
-                          {tool.name}
-                        </h4>
-                        <p className="truncate text-[11px] text-[#64748b] dark:text-[#94a3b8]">
-                          {host}
-                        </p>
-                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void handleOpenTool(tool)
+                        }}
+                        aria-label={`Abrir ${tool.name}`}
+                        title="Abrir en nueva pestaña"
+                        className={[
+                          'inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors',
+                          isSelected
+                            ? 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                            : 'bg-[#2563eb]/10 text-[#1d4ed8] hover:bg-[#2563eb]/20 dark:bg-[#3b82f6]/20 dark:text-[#93c5fd] dark:hover:bg-[#3b82f6]/30'
+                        ].join(' ')}
+                      >
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        <span>Abrir</span>
+                      </button>
                     </div>
 
-                    <ExternalLink
-                      className="mt-1 h-3.5 w-3.5 shrink-0 text-[#94a3b8] opacity-0 transition-opacity group-hover:opacity-100 dark:text-[#64748b]"
-                      aria-hidden="true"
-                    />
+                    {tool.description && (
+                      <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[#475569] dark:text-[#cbd5e1]">
+                        {tool.description}
+                      </p>
+                    )}
                   </div>
 
-                  {tool.description && (
-                    <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[#475569] dark:text-[#cbd5e1]">
-                      {tool.description}
-                    </p>
-                  )}
-                </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-[#eef1f6] pt-2.5 dark:border-[#262d3d]">
+                    {category ? (
+                      <span className="inline-flex max-w-[52%] items-center gap-1.5 truncate rounded-full bg-[#f3f5fa] px-2 py-0.5 text-[10.5px] font-medium text-[#475569] dark:bg-[#242b3c] dark:text-[#cbd5e1]">
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: category.color }}
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        />
+                        <span className="truncate">{category.name}</span>
+                      </span>
+                    ) : (
+                      <span />
+                    )}
 
-                <div className="flex items-center justify-between gap-2 border-t border-[#eef1f6] pt-2.5 dark:border-[#262d3d]">
-                  {category ? (
-                    <span className="inline-flex max-w-[60%] items-center gap-1.5 truncate rounded-full bg-[#f3f5fa] px-2 py-0.5 text-[10.5px] font-medium text-[#475569] dark:bg-[#242b3c] dark:text-[#cbd5e1]">
-                      <span
-                        aria-hidden="true"
-                        style={{ backgroundColor: category.color }}
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      />
-                      <span className="truncate">{category.name}</span>
-                    </span>
-                  ) : (
-                    <span />
-                  )}
-
-                  <div
-                    className="flex shrink-0 items-center gap-0.5"
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenToolInSidePanel(tool)}
-                      aria-label={`Abrir ${tool.name} en panel lateral`}
-                      title="Abrir en panel lateral"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#2563eb] dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#60a5fa]"
+                    <div
+                      className="flex shrink-0 items-center gap-0.5"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      <PanelRight className="h-3.5 w-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={!prevTool}
+                        onClick={() => {
+                          if (prevTool) {
+                            void reorderTool({
+                              draggedToolId: tool.id,
+                              targetToolId: prevTool.id,
+                              position: 'before'
+                            })
+                          }
+                        }}
+                        aria-label={`Mover ${tool.name} antes`}
+                        title="Mover antes"
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#0f172a] disabled:opacity-30 dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#f8fafc]"
+                      >
+                        <ArrowLeft className="h-3 w-3" />
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void openSaveToolModal({
-                          toolId: tool.id,
-                          name: tool.name,
-                          url: tool.url,
-                          description: tool.description,
-                          categoryId: tool.categoryId,
-                          favicon: tool.favicon
-                        })
-                      }
-                      aria-label={`Editar herramienta ${tool.name}`}
-                      title="Editar herramienta"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#0f172a] dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#f8fafc]"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={!nextTool}
+                        onClick={() => {
+                          if (nextTool) {
+                            void reorderTool({
+                              draggedToolId: tool.id,
+                              targetToolId: nextTool.id,
+                              position: 'after'
+                            })
+                          }
+                        }}
+                        aria-label={`Mover ${tool.name} después`}
+                        title="Mover después"
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#0f172a] disabled:opacity-30 dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#f8fafc]"
+                      >
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void removeTool(tool.id)}
-                      aria-label={`Eliminar herramienta ${tool.name}`}
-                      title="Eliminar herramienta"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-[#94a3b8] dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenToolInSidePanel(tool)}
+                        aria-label={`Abrir ${tool.name} en panel lateral`}
+                        title="Abrir en panel lateral"
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#2563eb] dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#60a5fa]"
+                      >
+                        <PanelRight className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openSaveToolModal({
+                            toolId: tool.id,
+                            name: tool.name,
+                            url: tool.url,
+                            description: tool.description,
+                            categoryId: tool.categoryId,
+                            favicon: tool.favicon
+                          })
+                        }
+                        aria-label={`Editar herramienta ${tool.name}`}
+                        title="Editar herramienta"
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-[#e8edf5] hover:text-[#0f172a] dark:text-[#94a3b8] dark:hover:bg-[#2a3142] dark:hover:text-[#f8fafc]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void removeTool(tool.id)}
+                        aria-label={`Eliminar herramienta ${tool.name}`}
+                        title="Eliminar herramienta"
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748b] transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-[#94a3b8] dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
+          <p className="text-center text-[11px] text-[#94a3b8]">
+            Arrastra categorías o herramientas para ordenarlas · Usa el botón <strong>Abrir</strong> o doble clic para abrir una página
+          </p>
         </div>
       )}
     </div>

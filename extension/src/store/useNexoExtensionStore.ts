@@ -1,0 +1,963 @@
+import { create } from 'zustand'
+import type {
+  ChromeGroupColor,
+  ExtensionMemorySummary,
+  ExtensionPanelSection,
+  HiddenCollectionRecord,
+  LiveChromeGroup,
+  LiveChromeTab,
+  PersistedNexoExtensionState,
+  ThemeMode
+} from '../types/extension'
+import {
+  activateChromeTab,
+  addTabToChromeGroup,
+  closeChromeTabs,
+  createChromeGroup,
+  createChromeTab,
+  createChromeTabInGroup,
+  discardChromeTab,
+  duplicateChromeTab,
+  moveChromeTab,
+  openChromeAppearanceSettings,
+  openChromeShortcutsSettings,
+  openChromeStartupSettings,
+  openSavedTabsWithGroups,
+  queryCurrentWindowState,
+  restoreSessionBackupTabs,
+  togglePinChromeTab,
+  ungroupChromeTabs,
+  updateChromeGroup
+} from '../services/chromeTabsBridge'
+import {
+  buildActiveSessionBackup,
+  exportFullExtensionBackupToJson,
+  importFullExtensionBackupFromJson
+} from '../services/fullBackup'
+import {
+  getPreviousMruTabId,
+  recordMruActivation
+} from '../services/mruHistory'
+import {
+  loadPersistedExtensionState,
+  savePersistedExtensionState
+} from '../services/storage'
+import {
+  addCategoryToLibrary,
+  addToolToLibrary,
+  deleteCategoryFromLibrary,
+  exportToolsLibraryToJson,
+  importToolsLibraryFromJson,
+  removeToolFromLibrary,
+  reorderToolCategoryInLibrary,
+  reorderToolInLibrary,
+  updateToolInLibrary
+} from '../services/toolsLibrary'
+import {
+  buildHiddenCollectionFromGroup,
+  buildSnapshotsFromTabs,
+  computeChromeMoveIndex,
+  computeMemorySummary,
+  createDefaultPersistedState,
+  createWorkspaceRecord,
+  deleteWorkspaceRecord,
+  isTabEligibleForDiscard,
+  updateWorkspaceRecord
+} from '../services/workspacesAndCollections'
+
+interface NexoExtensionStore {
+  isReady: boolean
+  persisted: PersistedNexoExtensionState
+  windowId: number | null
+  tabs: LiveChromeTab[]
+  groups: LiveChromeGroup[]
+  mruTabIds: number[]
+  thumbnailsByTabId: Record<number, string>
+  mruStepTick: number
+  memorySummary: ExtensionMemorySummary
+  activeSection: ExtensionPanelSection
+  isCommandPaletteOpen: boolean
+  isMruSwitcherOpen: boolean
+  isBackupModalOpen: boolean
+  isSessionBannerDismissed: boolean
+  feedbackMessage: { kind: 'info' | 'error'; text: string } | null
+
+  initialize: () => () => void
+  refreshLiveTabs: () => Promise<void>
+  setActiveSection: (section: ExtensionPanelSection) => void
+  setCommandPaletteOpen: (open: boolean) => void
+  setMruSwitcherOpen: (open: boolean) => void
+  setBackupModalOpen: (open: boolean) => void
+  dismissSessionBanner: () => void
+  quickSwitchPreviousTab: () => Promise<void>
+  openShortcutsSettings: () => Promise<void>
+  openStartupSettings: () => Promise<void>
+  saveCurrentSessionBackupNow: () => Promise<boolean>
+  restoreLastSessionBackup: () => Promise<boolean>
+  exportFullBackupJson: () => string
+  importFullBackupJson: (rawJson: string) => Promise<boolean>
+  clearFeedback: () => void
+  toggleTheme: () => Promise<void>
+  setAutoSuspendMinutes: (minutes: number) => Promise<void>
+
+  // Pestañas y memoria
+  activateTab: (tabId: number) => Promise<void>
+  closeTab: (tabId: number) => Promise<void>
+  togglePinTab: (tabId: number, currentPinned: boolean) => Promise<void>
+  newTab: (url?: string) => Promise<void>
+  duplicateTab: (tabId: number) => Promise<void>
+  moveTabToGroup: (tabId: number, targetGroupId: number | null, targetPinned?: boolean) => Promise<void>
+  reorderTabRelative: (
+    draggedTabId: number,
+    targetTabId: number,
+    position: 'before' | 'after'
+  ) => Promise<void>
+  discardTab: (tabId: number) => Promise<void>
+  discardAllInactiveTabs: () => Promise<number>
+  openLeftPanelSettings: () => Promise<void>
+
+  // Colecciones (grupos nativos + ocultables)
+  createCollectionFromActiveOrNew: (name: string, color: ChromeGroupColor) => Promise<void>
+  createCollectionFromTab: (tabId: number, name: string, color: ChromeGroupColor) => Promise<void>
+  newTabInCollection: (groupId: number) => Promise<void>
+  closeCollectionTabs: (groupId: number) => Promise<void>
+  renameOrRecolorCollection: (
+    groupId: number,
+    patch: { title?: string; color?: ChromeGroupColor; collapsed?: boolean }
+  ) => Promise<void>
+  addTabToCollection: (tabId: number, groupId: number) => Promise<void>
+  removeTabFromCollection: (tabId: number) => Promise<void>
+  ungroupCollection: (groupId: number) => Promise<void>
+  hideCollection: (groupId: number) => Promise<void>
+  focusOnlyCollection: (groupId: number) => Promise<void>
+  restoreHiddenCollection: (collectionId: string) => Promise<void>
+  restoreAllHiddenCollections: () => Promise<void>
+  deleteHiddenCollection: (collectionId: string) => Promise<void>
+
+  // Espacios de trabajo
+  createWorkspace: (name: string, color?: string) => Promise<boolean>
+  updateWorkspace: (workspaceId: string, patch: { name?: string; color?: string }) => Promise<boolean>
+  switchWorkspace: (targetWorkspaceId: string) => Promise<void>
+  deleteWorkspace: (workspaceId: string) => Promise<boolean>
+
+  // Biblioteca de Herramientas
+  addToolCategory: (name: string, color?: string) => Promise<boolean>
+  deleteToolCategory: (categoryId: string) => Promise<boolean>
+  reorderToolCategory: (
+    draggedCategoryId: string,
+    targetCategoryId: string,
+    position: 'before' | 'after'
+  ) => Promise<void>
+  addTool: (input: {
+    name: string
+    url: string
+    description?: string
+    categoryId: string
+    favicon?: string | null
+  }) => Promise<boolean>
+  updateTool: (input: {
+    toolId: string
+    name?: string
+    url?: string
+    description?: string
+    categoryId?: string
+  }) => Promise<boolean>
+  removeTool: (toolId: string) => Promise<void>
+  reorderTool: (
+    draggedToolId: string,
+    targetToolId: string,
+    position: 'before' | 'after'
+  ) => Promise<void>
+  exportToolsJson: () => string
+  importToolsJson: (rawJson: string) => Promise<boolean>
+}
+
+function applyThemeToDocument(theme: ThemeMode): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('dark', theme === 'dark')
+}
+
+export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
+  const commitPersisted = async (next: PersistedNexoExtensionState): Promise<void> => {
+    set({ persisted: next })
+    applyThemeToDocument(next.settings.theme)
+    await savePersistedExtensionState(next)
+  }
+
+  const showFeedback = (kind: 'info' | 'error', text: string): void => {
+    set({ feedbackMessage: { kind, text } })
+  }
+
+  return {
+    isReady: false,
+    persisted: createDefaultPersistedState(0),
+    windowId: null,
+    tabs: [],
+    groups: [],
+    mruTabIds: [],
+    thumbnailsByTabId: {},
+    mruStepTick: 0,
+    memorySummary: {
+      totalTabs: 0,
+      activeInRam: 0,
+      suspendedCount: 0,
+      eligibleToSuspendCount: 0
+    },
+    activeSection: 'tabs',
+    isCommandPaletteOpen: false,
+    isMruSwitcherOpen: false,
+    isBackupModalOpen: false,
+    isSessionBannerDismissed: false,
+    feedbackMessage: null,
+
+    initialize: () => {
+      let disposed = false
+      let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+      const scheduleRefresh = (): void => {
+        if (disposed) return
+        if (refreshTimer !== null) {
+          clearTimeout(refreshTimer)
+        }
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null
+          if (!disposed) {
+            void get().refreshLiveTabs()
+          }
+        }, 60)
+      }
+
+      void (async () => {
+        const persisted = await loadPersistedExtensionState()
+        if (disposed) return
+        applyThemeToDocument(persisted.settings.theme)
+        set({ persisted })
+        await get().refreshLiveTabs()
+        if (!disposed) {
+          set({ isReady: true })
+        }
+      })()
+
+      const onMessage = (message: unknown): void => {
+        if (!message || typeof message !== 'object' || !('type' in message)) return
+        const msgType = (message as { type: unknown }).type
+        if (msgType === 'NEXO_OPEN_COMMAND_PALETTE') {
+          set({ isMruSwitcherOpen: false, isCommandPaletteOpen: true })
+        } else if (msgType === 'NEXO_OPEN_MRU_SWITCHER') {
+          set((state) => ({
+            isCommandPaletteOpen: false,
+            isBackupModalOpen: false,
+            isMruSwitcherOpen: true,
+            mruStepTick: state.isMruSwitcherOpen ? state.mruStepTick + 1 : 0
+          }))
+          void get().refreshLiveTabs()
+        }
+      }
+
+      const onStorageChanged = (
+        changes: Record<string, { newValue?: unknown }>,
+        areaName: string
+      ): void => {
+        if (areaName === 'session' && 'nexo_tab_thumbnails_v1' in changes) {
+          const rawMap = changes['nexo_tab_thumbnails_v1']?.newValue as
+            | Record<string, string>
+            | undefined
+          if (rawMap && typeof rawMap === 'object') {
+            const parsed: Record<number, string> = {}
+            for (const [k, v] of Object.entries(rawMap)) {
+              const id = Number.parseInt(k, 10)
+              if (!Number.isNaN(id) && typeof v === 'string') {
+                parsed[id] = v
+              }
+            }
+            set({ thumbnailsByTabId: parsed })
+          }
+          return
+        }
+        if (areaName !== 'local') return
+        if ('nexo_extension_state_v1' in changes) {
+          void loadPersistedExtensionState().then((updated) => {
+            if (!disposed) {
+              applyThemeToDocument(updated.settings.theme)
+              set({ persisted: updated })
+            }
+          })
+        }
+        if ('nexo_mru_by_window_v1' in changes) {
+          const winId = get().windowId
+          const map = changes['nexo_mru_by_window_v1']?.newValue as
+            | Record<string, number[]>
+            | undefined
+          if (winId !== null && map && Array.isArray(map[String(winId)])) {
+            set({ mruTabIds: map[String(winId)] })
+          }
+        }
+      }
+
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        chrome.tabs.onCreated.addListener(scheduleRefresh)
+        chrome.tabs.onRemoved.addListener(scheduleRefresh)
+        chrome.tabs.onUpdated.addListener(scheduleRefresh)
+        chrome.tabs.onActivated.addListener(scheduleRefresh)
+        chrome.tabs.onMoved.addListener(scheduleRefresh)
+        chrome.tabs.onAttached.addListener(scheduleRefresh)
+        chrome.tabs.onDetached.addListener(scheduleRefresh)
+      }
+      if (typeof chrome !== 'undefined' && chrome.tabGroups) {
+        chrome.tabGroups.onCreated.addListener(scheduleRefresh)
+        chrome.tabGroups.onRemoved.addListener(scheduleRefresh)
+        chrome.tabGroups.onUpdated.addListener(scheduleRefresh)
+        chrome.tabGroups.onMoved.addListener(scheduleRefresh)
+      }
+      if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+        chrome.runtime.onMessage.addListener(onMessage)
+      }
+      if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.addListener(onStorageChanged)
+      }
+
+      return () => {
+        disposed = true
+        if (refreshTimer !== null) clearTimeout(refreshTimer)
+        if (typeof chrome !== 'undefined' && chrome.tabs) {
+          chrome.tabs.onCreated.removeListener(scheduleRefresh)
+          chrome.tabs.onRemoved.removeListener(scheduleRefresh)
+          chrome.tabs.onUpdated.removeListener(scheduleRefresh)
+          chrome.tabs.onActivated.removeListener(scheduleRefresh)
+          chrome.tabs.onMoved.removeListener(scheduleRefresh)
+          chrome.tabs.onAttached.removeListener(scheduleRefresh)
+          chrome.tabs.onDetached.removeListener(scheduleRefresh)
+        }
+        if (typeof chrome !== 'undefined' && chrome.tabGroups) {
+          chrome.tabGroups.onCreated.removeListener(scheduleRefresh)
+          chrome.tabGroups.onRemoved.removeListener(scheduleRefresh)
+          chrome.tabGroups.onUpdated.removeListener(scheduleRefresh)
+          chrome.tabGroups.onMoved.removeListener(scheduleRefresh)
+        }
+        if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+          chrome.runtime.onMessage.removeListener(onMessage)
+        }
+        if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+          chrome.storage.onChanged.removeListener(onStorageChanged)
+        }
+      }
+    },
+
+    refreshLiveTabs: async () => {
+      const { windowId, tabs, groups } = await queryCurrentWindowState()
+      let mruTabIds = get().mruTabIds
+      if (typeof chrome !== 'undefined' && chrome.storage?.local && windowId !== null) {
+        try {
+          const raw = await chrome.storage.local.get<Record<string, unknown>>('nexo_mru_by_window_v1')
+          const map = raw['nexo_mru_by_window_v1'] as Record<string, number[]> | undefined
+          if (map && Array.isArray(map[String(windowId)])) {
+            mruTabIds = map[String(windowId)]
+          }
+        } catch {
+          // Conservar historial en memoria
+        }
+      }
+      const activeTab = tabs.find((t) => t.active)
+      if (activeTab) {
+        mruTabIds = recordMruActivation(mruTabIds, activeTab.id)
+      }
+
+      let thumbnailsByTabId = get().thumbnailsByTabId
+      if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+        try {
+          const rawThumbs =
+            await chrome.storage.session.get<Record<string, unknown>>('nexo_tab_thumbnails_v1')
+          const rawMap = rawThumbs['nexo_tab_thumbnails_v1'] as Record<string, string> | undefined
+          if (rawMap && typeof rawMap === 'object') {
+            const parsed: Record<number, string> = {}
+            for (const [k, v] of Object.entries(rawMap)) {
+              const id = Number.parseInt(k, 10)
+              if (!Number.isNaN(id) && typeof v === 'string') {
+                parsed[id] = v
+              }
+            }
+            thumbnailsByTabId = parsed
+          }
+        } catch {
+          // Conservar miniaturas previas
+        }
+      }
+
+      set({
+        windowId,
+        tabs,
+        groups,
+        mruTabIds,
+        thumbnailsByTabId,
+        memorySummary: computeMemorySummary(tabs)
+      })
+    },
+
+    setActiveSection: (section) => set({ activeSection: section }),
+    setCommandPaletteOpen: (open) =>
+      set((state) => ({
+        isCommandPaletteOpen: open,
+        isMruSwitcherOpen: open ? false : state.isMruSwitcherOpen,
+        isBackupModalOpen: open ? false : state.isBackupModalOpen
+      })),
+    setMruSwitcherOpen: (open) =>
+      set((state) => ({
+        isMruSwitcherOpen: open,
+        isCommandPaletteOpen: open ? false : state.isCommandPaletteOpen,
+        isBackupModalOpen: open ? false : state.isBackupModalOpen
+      })),
+    setBackupModalOpen: (open) =>
+      set((state) => ({
+        isBackupModalOpen: open,
+        isCommandPaletteOpen: open ? false : state.isCommandPaletteOpen,
+        isMruSwitcherOpen: open ? false : state.isMruSwitcherOpen
+      })),
+    dismissSessionBanner: () => set({ isSessionBannerDismissed: true }),
+    quickSwitchPreviousTab: async () => {
+      const { tabs, mruTabIds } = get()
+      const prevId = getPreviousMruTabId(tabs, mruTabIds)
+      if (prevId !== null) {
+        await activateChromeTab(prevId)
+        await get().refreshLiveTabs()
+      }
+    },
+    openShortcutsSettings: async () => {
+      await openChromeShortcutsSettings()
+      showFeedback(
+        'info',
+        'En Atajos de teclado de Chrome puedes personalizar Alt+Q, Alt+Shift+Q y Ctrl+Shift+K.'
+      )
+    },
+    openStartupSettings: async () => {
+      await openChromeStartupSettings()
+      showFeedback(
+        'info',
+        'En «Al iniciar», elige «Abrir todo como estaba antes de cerrar» para restaurar siempre tus pestañas.'
+      )
+    },
+    saveCurrentSessionBackupNow: async () => {
+      const { persisted, tabs, groups } = get()
+      const activeWs =
+        persisted.workspaces.find((ws) => ws.id === persisted.activeWorkspaceId) ??
+        persisted.workspaces[0]
+      if (!activeWs) return false
+      const snapshot = buildActiveSessionBackup(activeWs.id, activeWs.name, tabs, groups)
+      if (!snapshot) {
+        showFeedback('error', 'No hay pestañas web http(s) abiertas para guardar en este momento.')
+        return false
+      }
+      await commitPersisted({
+        ...persisted,
+        lastSessionBackup: snapshot
+      })
+      const total = snapshot.pinnedTabs.length + snapshot.tabs.length
+      showFeedback('info', `Sesión guardada manualmente (${total} pestaña(s) del espacio «${activeWs.name}»).`)
+      return true
+    },
+    restoreLastSessionBackup: async () => {
+      const { persisted, tabs } = get()
+      const backup = persisted.lastSessionBackup
+      if (!backup) {
+        showFeedback('error', 'Todavía no hay ninguna sesión respaldada para restaurar.')
+        return false
+      }
+      const restored = await restoreSessionBackupTabs(backup, tabs)
+      set({ isSessionBannerDismissed: true })
+      await get().refreshLiveTabs()
+      showFeedback(
+        'info',
+        `Sesión restaurada: ${restored} pestaña(s) y colecciones del espacio «${backup.workspaceName}».`
+      )
+      return true
+    },
+    exportFullBackupJson: () => {
+      const { persisted, tabs, groups } = get()
+      return exportFullExtensionBackupToJson(persisted, tabs, groups)
+    },
+    importFullBackupJson: async (rawJson) => {
+      const result = importFullExtensionBackupFromJson(rawJson)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted(result.state)
+      set({ isSessionBannerDismissed: false })
+      showFeedback(
+        'info',
+        `Respaldo importado: ${result.summary.workspaces} espacio(s), ${result.summary.hiddenCollections} colección(es) oculta(s) y ${result.summary.tools} herramienta(s).`
+      )
+      return true
+    },
+    clearFeedback: () => set({ feedbackMessage: null }),
+
+    toggleTheme: async () => {
+      const { persisted } = get()
+      const nextTheme: ThemeMode = persisted.settings.theme === 'dark' ? 'light' : 'dark'
+      await commitPersisted({
+        ...persisted,
+        settings: { ...persisted.settings, theme: nextTheme }
+      })
+    },
+
+    setAutoSuspendMinutes: async (minutes) => {
+      const { persisted } = get()
+      await commitPersisted({
+        ...persisted,
+        settings: { ...persisted.settings, autoSuspendMinutes: Math.max(0, Math.round(minutes)) }
+      })
+      showFeedback(
+        'info',
+        minutes === 0
+          ? 'Auto-suspensión desactivada.'
+          : `Auto-suspensión configurada en ${minutes} min.`
+      )
+    },
+
+    activateTab: async (tabId) => {
+      await activateChromeTab(tabId)
+      await get().refreshLiveTabs()
+    },
+
+    closeTab: async (tabId) => {
+      await closeChromeTabs(tabId)
+      await get().refreshLiveTabs()
+    },
+
+    togglePinTab: async (tabId, currentPinned) => {
+      await togglePinChromeTab(tabId, !currentPinned)
+      await get().refreshLiveTabs()
+    },
+
+    newTab: async (url) => {
+      await createChromeTab(url, true)
+      await get().refreshLiveTabs()
+    },
+
+    duplicateTab: async (tabId) => {
+      await duplicateChromeTab(tabId)
+      await get().refreshLiveTabs()
+    },
+
+    moveTabToGroup: async (tabId, targetGroupId, targetPinned = false) => {
+      const tab = get().tabs.find((t) => t.id === tabId)
+      if (!tab) return
+      try {
+        await moveChromeTab({
+          tabId: tab.id,
+          currentlyPinned: tab.pinned,
+          currentlyGroupId: tab.groupId,
+          targetPinned,
+          targetGroupId
+        })
+        await get().refreshLiveTabs()
+      } catch {
+        showFeedback('error', 'No se pudo mover la pestaña a ese destino.')
+      }
+    },
+
+    reorderTabRelative: async (draggedTabId, targetTabId, position) => {
+      if (draggedTabId === targetTabId) return
+      const tabs = get().tabs
+      const dragged = tabs.find((t) => t.id === draggedTabId)
+      const target = tabs.find((t) => t.id === targetTabId)
+      if (!dragged || !target) return
+
+      const targetIndex = computeChromeMoveIndex(dragged.index, target.index, position)
+      try {
+        await moveChromeTab({
+          tabId: dragged.id,
+          currentlyPinned: dragged.pinned,
+          currentlyGroupId: dragged.groupId,
+          targetPinned: target.pinned,
+          targetGroupId: target.pinned ? null : target.groupId >= 0 ? target.groupId : null,
+          targetIndex
+        })
+        await get().refreshLiveTabs()
+      } catch {
+        showFeedback('error', 'No se pudo reordenar la pestaña.')
+      }
+    },
+
+    openLeftPanelSettings: async () => {
+      await openChromeAppearanceSettings()
+      showFeedback(
+        'info',
+        'En Apariencia → Panel lateral, elige «Mostrar a la izquierda».'
+      )
+    },
+
+    discardTab: async (tabId) => {
+      const ok = await discardChromeTab(tabId)
+      await get().refreshLiveTabs()
+      if (ok) {
+        showFeedback('info', 'Pestaña suspendida para liberar RAM.')
+      }
+    },
+
+    discardAllInactiveTabs: async () => {
+      const eligible = get().tabs.filter(isTabEligibleForDiscard)
+      let discardedCount = 0
+      for (const tab of eligible) {
+        const ok = await discardChromeTab(tab.id)
+        if (ok) discardedCount += 1
+      }
+      await get().refreshLiveTabs()
+      showFeedback(
+        'info',
+        discardedCount > 0
+          ? `Se suspendieron ${discardedCount} pestaña(s) inactiva(s) para liberar memoria.`
+          : 'No había pestañas inactivas elegibles para suspender.'
+      )
+      return discardedCount
+    },
+
+    createCollectionFromActiveOrNew: async (name, color) => {
+      const { tabs } = get()
+      const activeUngrouped = tabs.find((t) => t.active && !t.pinned && t.groupId < 0)
+      let targetTabId = activeUngrouped?.id ?? null
+      if (targetTabId === null) {
+        targetTabId = await createChromeTab(undefined, true)
+      }
+      if (targetTabId !== null) {
+        await createChromeGroup([targetTabId], name, color)
+        await get().refreshLiveTabs()
+        showFeedback('info', `Colección «${name.trim() || 'Colección'}» creada.`)
+      }
+    },
+
+    createCollectionFromTab: async (tabId, name, color) => {
+      const tab = get().tabs.find((t) => t.id === tabId)
+      if (!tab) return
+      if (tab.pinned) {
+        await togglePinChromeTab(tab.id, false)
+      }
+      await createChromeGroup([tab.id], name, color)
+      await get().refreshLiveTabs()
+      showFeedback('info', `Colección «${name.trim() || 'Colección'}» creada.`)
+    },
+
+    newTabInCollection: async (groupId) => {
+      await createChromeTabInGroup(groupId)
+      await get().refreshLiveTabs()
+    },
+
+    closeCollectionTabs: async (groupId) => {
+      const { tabs } = get()
+      const groupTabIds = tabs.filter((t) => t.groupId === groupId).map((t) => t.id)
+      if (groupTabIds.length === 0) return
+      if (groupTabIds.length === tabs.length) {
+        await createChromeTab(undefined, true)
+      }
+      await closeChromeTabs(groupTabIds)
+      await get().refreshLiveTabs()
+      showFeedback('info', `Colección cerrada (${groupTabIds.length} pestañas).`)
+    },
+
+    renameOrRecolorCollection: async (groupId, patch) => {
+      await updateChromeGroup(groupId, patch)
+      await get().refreshLiveTabs()
+    },
+
+    addTabToCollection: async (tabId, groupId) => {
+      await addTabToChromeGroup(tabId, groupId)
+      await get().refreshLiveTabs()
+    },
+
+    removeTabFromCollection: async (tabId) => {
+      await ungroupChromeTabs([tabId])
+      await get().refreshLiveTabs()
+    },
+
+    ungroupCollection: async (groupId) => {
+      const tabIds = get()
+        .tabs.filter((t) => t.groupId === groupId)
+        .map((t) => t.id)
+      await ungroupChromeTabs(tabIds)
+      await get().refreshLiveTabs()
+    },
+
+    hideCollection: async (groupId) => {
+      const { persisted, tabs, groups } = get()
+      const group = groups.find((g) => g.id === groupId)
+      if (!group) return
+      const groupTabs = tabs.filter((t) => t.groupId === groupId)
+      const record = buildHiddenCollectionFromGroup(persisted.activeWorkspaceId, group, groupTabs)
+      if (!record) {
+        showFeedback(
+          'error',
+          'Esta colección no tiene pestañas web http(s) guardables para ocultar.'
+        )
+        return
+      }
+
+      // Evitar cerrar la ventana si todas las pestañas abiertas pertenecen a esta colección
+      const remainingTabs = tabs.filter((t) => t.groupId !== groupId)
+      if (remainingTabs.length === 0) {
+        await createChromeTab(undefined, true)
+      }
+
+      await commitPersisted({
+        ...persisted,
+        hiddenCollections: [record, ...persisted.hiddenCollections]
+      })
+      await closeChromeTabs(groupTabs.map((t) => t.id))
+      await get().refreshLiveTabs()
+      showFeedback('info', `Colección «${record.name}» ocultada (${record.tabs.length} pestañas guardadas).`)
+    },
+
+    focusOnlyCollection: async (targetGroupId) => {
+      const { persisted, tabs, groups } = get()
+      const otherGroups = groups.filter((g) => g.id !== targetGroupId)
+      if (otherGroups.length === 0) return
+
+      const newHidden: HiddenCollectionRecord[] = []
+      const tabIdsToClose: number[] = []
+
+      for (const group of otherGroups) {
+        const groupTabs = tabs.filter((t) => t.groupId === group.id)
+        const record = buildHiddenCollectionFromGroup(persisted.activeWorkspaceId, group, groupTabs)
+        if (record) {
+          newHidden.push(record)
+          tabIdsToClose.push(...groupTabs.map((t) => t.id))
+        }
+      }
+
+      if (newHidden.length === 0) return
+
+      await commitPersisted({
+        ...persisted,
+        hiddenCollections: [...newHidden, ...persisted.hiddenCollections]
+      })
+      await closeChromeTabs(tabIdsToClose)
+      await updateChromeGroup(targetGroupId, { collapsed: false })
+      await get().refreshLiveTabs()
+      showFeedback('info', `Modo enfoque activo: ${newHidden.length} colección(es) enviada(s) a Ocultas.`)
+    },
+
+    restoreHiddenCollection: async (collectionId) => {
+      const { persisted } = get()
+      const target = persisted.hiddenCollections.find((c) => c.id === collectionId)
+      if (!target) return
+
+      await openSavedTabsWithGroups(target.tabs, {
+        name: target.name,
+        color: target.color
+      })
+      await commitPersisted({
+        ...persisted,
+        hiddenCollections: persisted.hiddenCollections.filter((c) => c.id !== collectionId)
+      })
+      await get().refreshLiveTabs()
+      showFeedback('info', `Colección «${target.name}» restaurada.`)
+    },
+
+    restoreAllHiddenCollections: async () => {
+      const { persisted } = get()
+      const workspaceHidden = persisted.hiddenCollections.filter(
+        (c) => c.workspaceId === persisted.activeWorkspaceId
+      )
+      if (workspaceHidden.length === 0) return
+
+      for (const col of workspaceHidden) {
+        await openSavedTabsWithGroups(col.tabs, { name: col.name, color: col.color })
+      }
+      await commitPersisted({
+        ...persisted,
+        hiddenCollections: persisted.hiddenCollections.filter(
+          (c) => c.workspaceId !== persisted.activeWorkspaceId
+        )
+      })
+      await get().refreshLiveTabs()
+      showFeedback('info', `Se restauraron ${workspaceHidden.length} colección(es) oculta(s).`)
+    },
+
+    deleteHiddenCollection: async (collectionId) => {
+      const { persisted } = get()
+      await commitPersisted({
+        ...persisted,
+        hiddenCollections: persisted.hiddenCollections.filter((c) => c.id !== collectionId)
+      })
+    },
+
+    createWorkspace: async (name, color) => {
+      const { persisted } = get()
+      const result = createWorkspaceRecord(persisted.workspaces, { name, color })
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({
+        ...persisted,
+        workspaces: result.workspaces
+      })
+      showFeedback('info', `Espacio «${result.workspace.name}» creado.`)
+      return true
+    },
+
+    updateWorkspace: async (workspaceId, patch) => {
+      const { persisted } = get()
+      const result = updateWorkspaceRecord(persisted.workspaces, {
+        workspaceId,
+        name: patch.name,
+        color: patch.color
+      })
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({
+        ...persisted,
+        workspaces: result.workspaces
+      })
+      showFeedback('info', 'Espacio actualizado.')
+      return true
+    },
+
+    switchWorkspace: async (targetWorkspaceId) => {
+      const { persisted, tabs, groups } = get()
+      if (persisted.activeWorkspaceId === targetWorkspaceId) return
+      const targetWorkspace = persisted.workspaces.find((ws) => ws.id === targetWorkspaceId)
+      if (!targetWorkspace) return
+
+      // Guardar pestañas no fijadas del espacio actual antes de cambiar
+      const outgoingSnapshots = buildSnapshotsFromTabs(tabs, groups)
+      const outgoingTabIds = tabs.filter((t) => !t.pinned).map((t) => t.id)
+
+      // Abrir pestañas del espacio destino primero para nunca cerrar la ventana de Chrome
+      await openSavedTabsWithGroups(targetWorkspace.savedTabs)
+
+      const updatedWorkspaces = persisted.workspaces.map((ws) => {
+        if (ws.id === persisted.activeWorkspaceId) {
+          return { ...ws, savedTabs: outgoingSnapshots }
+        }
+        if (ws.id === targetWorkspaceId) {
+          return { ...ws, savedTabs: [] }
+        }
+        return ws
+      })
+
+      await commitPersisted({
+        ...persisted,
+        activeWorkspaceId: targetWorkspaceId,
+        workspaces: updatedWorkspaces
+      })
+
+      if (outgoingTabIds.length > 0) {
+        await closeChromeTabs(outgoingTabIds)
+      }
+      await get().refreshLiveTabs()
+      showFeedback('info', `Espacio cambiado a «${targetWorkspace.name}».`)
+    },
+
+    deleteWorkspace: async (workspaceId) => {
+      const { persisted } = get()
+      const result = deleteWorkspaceRecord(persisted, workspaceId)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted(result.state)
+      showFeedback('info', 'Espacio de trabajo eliminado.')
+      return true
+    },
+
+    addToolCategory: async (name, color) => {
+      const { persisted } = get()
+      const result = addCategoryToLibrary(persisted.tools, { name, color })
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({ ...persisted, tools: result.library })
+      showFeedback('info', `Categoría «${result.category.name}» creada.`)
+      return true
+    },
+
+    deleteToolCategory: async (categoryId) => {
+      const { persisted } = get()
+      const result = deleteCategoryFromLibrary(persisted.tools, categoryId)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({ ...persisted, tools: result.library })
+      showFeedback('info', 'Categoría eliminada (sus herramientas se movieron a la primera categoría).')
+      return true
+    },
+
+    reorderToolCategory: async (draggedCategoryId, targetCategoryId, position) => {
+      const { persisted } = get()
+      const nextTools = reorderToolCategoryInLibrary(
+        persisted.tools,
+        draggedCategoryId,
+        targetCategoryId,
+        position
+      )
+      if (nextTools === persisted.tools) return
+      await commitPersisted({
+        ...persisted,
+        tools: nextTools
+      })
+    },
+
+    addTool: async (input) => {
+      const { persisted } = get()
+      const result = addToolToLibrary(persisted.tools, input)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({ ...persisted, tools: result.library })
+      showFeedback('info', `Herramienta «${result.tool.name}» guardada.`)
+      return true
+    },
+
+    updateTool: async (input) => {
+      const { persisted } = get()
+      const result = updateToolInLibrary(persisted.tools, input)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({ ...persisted, tools: result.library })
+      showFeedback('info', 'Herramienta actualizada.')
+      return true
+    },
+
+    removeTool: async (toolId) => {
+      const { persisted } = get()
+      await commitPersisted({
+        ...persisted,
+        tools: removeToolFromLibrary(persisted.tools, toolId)
+      })
+      showFeedback('info', 'Herramienta eliminada.')
+    },
+
+    reorderTool: async (draggedToolId, targetToolId, position) => {
+      const { persisted } = get()
+      const nextTools = reorderToolInLibrary(persisted.tools, draggedToolId, targetToolId, position)
+      if (nextTools === persisted.tools) return
+      await commitPersisted({
+        ...persisted,
+        tools: nextTools
+      })
+    },
+
+    exportToolsJson: () => exportToolsLibraryToJson(get().persisted.tools),
+
+    importToolsJson: async (rawJson) => {
+      const { persisted } = get()
+      const result = importToolsLibraryFromJson(persisted.tools, rawJson)
+      if (!result.ok) {
+        showFeedback('error', result.error)
+        return false
+      }
+      await commitPersisted({ ...persisted, tools: result.library })
+      showFeedback(
+        'info',
+        `Importación completa: ${result.importedItems} herramienta(s) y ${result.importedCategories} categoría(s) nuevas.`
+      )
+      return true
+    }
+  }
+})

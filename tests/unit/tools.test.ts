@@ -218,4 +218,55 @@ describe('ToolsService — Biblioteca personal de Herramientas por perfil', () =
     const invalidFormat = await service.importLibrary('destino', { cualquiera: true })
     expect(invalidFormat.ok).toBe(false)
   })
+
+  it('reordena categorías y herramientas persistiendo el nuevo orden en disco', async () => {
+    await service.ensureLoaded('orden')
+    const initialCats = service.getLibrary('orden').categories
+    expect(initialCats.length).toBeGreaterThanOrEqual(3)
+
+    const firstCat = initialCats[0]
+    const lastCat = initialCats[initialCats.length - 1]
+    const movedCat = await service.reorderCategory('orden', {
+      draggedCategoryId: lastCat.id,
+      targetCategoryId: firstCat.id,
+      position: 'before'
+    })
+    expect(movedCat.ok).toBe(true)
+
+    const afterCatOrder = service.getLibrary('orden').categories
+    expect(afterCatOrder[0].id).toBe(lastCat.id)
+    expect(afterCatOrder.map((c) => c.order)).toEqual(afterCatOrder.map((_, idx) => idx))
+
+    const t1 = await service.addTool('orden', {
+      name: 'Uno',
+      url: 'https://uno.example',
+      categoryId: firstCat.id
+    })
+    const t2 = await service.addTool('orden', {
+      name: 'Dos',
+      url: 'https://dos.example',
+      categoryId: firstCat.id
+    })
+    const t3 = await service.addTool('orden', {
+      name: 'Tres',
+      url: 'https://tres.example',
+      categoryId: firstCat.id
+    })
+    expect(t1.ok && t2.ok && t3.ok).toBe(true)
+
+    // Orden inicial: Tres, Dos, Uno
+    const movedTool = await service.reorderTool('orden', {
+      draggedToolId: t1.tool!.id,
+      targetToolId: t3.tool!.id,
+      position: 'before'
+    })
+    expect(movedTool.ok).toBe(true)
+    expect(service.getLibrary('orden').items.map((t) => t.name)).toEqual(['Uno', 'Tres', 'Dos'])
+
+    // Verificar persistencia al recargar desde disco
+    const reloaded = new ToolsService(storage)
+    await reloaded.ensureLoaded('orden')
+    expect(reloaded.getLibrary('orden').categories[0].id).toBe(lastCat.id)
+    expect(reloaded.getLibrary('orden').items.map((t) => t.name)).toEqual(['Uno', 'Tres', 'Dos'])
+  })
 })

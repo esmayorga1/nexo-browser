@@ -25,6 +25,11 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
+    "extension/src/services/fullBackup.ts",
+    "extension/src/services/mruHistory.ts",
+    "extension/src/services/toolsLibrary.ts",
+    "extension/src/services/workspacesAndCollections.ts",
+    "extension/src/types/extension.ts",
     "tests/unit/**/*"
   ]
 }

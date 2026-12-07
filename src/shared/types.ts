@@ -257,6 +257,12 @@ export interface UpdateToolCategoryPayload {
   color?: string
 }
 
+export interface ReorderToolCategoryPayload {
+  draggedCategoryId: string
+  targetCategoryId: string
+  position: 'before' | 'after'
+}
+
 export interface ToolCategoryActionResult {
   ok: boolean
   category?: ToolCategory
@@ -278,6 +284,12 @@ export interface UpdateToolPayload {
   description?: string
   categoryId?: string
   favicon?: string | null
+}
+
+export interface ReorderToolPayload {
+  draggedToolId: string
+  targetToolId: string
+  position: 'before' | 'after'
 }
 
 export interface ToolActionResult {
@@ -302,6 +314,26 @@ export interface ToolsImportResult {
   createdCategoriesCount?: number
   skippedDuplicatesCount?: number
   skippedInvalidCount?: number
+  error?: string
+}
+
+export interface FullBackupExportResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  workspacesCount?: number
+  hiddenCollectionsCount?: number
+  toolsCount?: number
+  error?: string
+}
+
+export interface FullBackupImportResult {
+  ok: boolean
+  canceled?: boolean
+  workspacesCount?: number
+  groupsCount?: number
+  tabsCount?: number
+  importedToolsCount?: number
   error?: string
 }
 
@@ -616,11 +648,15 @@ export interface NexoBridgeAPI {
   createToolCategory(payload: CreateToolCategoryPayload): Promise<ToolCategoryActionResult>
   updateToolCategory(payload: UpdateToolCategoryPayload): Promise<ToolCategoryActionResult>
   deleteToolCategory(categoryId: string): Promise<ToolCategoryActionResult>
+  reorderToolCategory(payload: ReorderToolCategoryPayload): Promise<ToolCategoryActionResult>
   addTool(payload: AddToolPayload): Promise<ToolActionResult>
   updateTool(payload: UpdateToolPayload): Promise<ToolActionResult>
   removeTool(toolId: string): Promise<ToolActionResult>
+  reorderTool(payload: ReorderToolPayload): Promise<ToolActionResult>
   exportToolsLibrary(): Promise<ToolsExportResult>
   importToolsLibrary(): Promise<ToolsImportResult>
+  exportFullBackup(): Promise<FullBackupExportResult>
+  importFullBackup(): Promise<FullBackupImportResult>
   pauseDownload(downloadId: string): Promise<DownloadActionResult>
   resumeDownload(downloadId: string): Promise<DownloadActionResult>
   cancelDownload(downloadId: string): Promise<DownloadActionResult>

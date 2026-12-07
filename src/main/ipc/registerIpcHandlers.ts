@@ -18,6 +18,8 @@ import type {
   ToolCategoryActionResult,
   ToolsExportResult,
   ToolsImportResult,
+  FullBackupExportResult,
+  FullBackupImportResult,
   WorkspaceActionResult
 } from '@shared/types'
 import {
@@ -43,6 +45,8 @@ import {
   overlayVisibleSchema,
   profileIdSchema,
   quickLinksListSchema,
+  reorderToolCategoryPayloadSchema,
+  reorderToolPayloadSchema,
   respondPermissionPayloadSchema,
   setPermissionRulePayloadSchema,
   sidePanelNavigatePayloadSchema,
@@ -72,6 +76,10 @@ import type { ExtensionService } from '../extensions/ExtensionService'
 import type { HistoryService } from '../history/HistoryService'
 import type { PermissionService } from '../permissions/PermissionService'
 import type { SessionPersistenceService } from '../persistence/SessionPersistenceService'
+import {
+  exportDesktopProfileToPortableBackup,
+  importPortableBackupToDesktopProfile
+} from '../persistence/fullBackupBridge'
 import type { ProfileSessionService } from '../profiles/ProfileSessionService'
 import type { TabManager } from '../tabs/TabManager'
 import type { TabSwitcherController } from '../tabs/TabSwitcherController'
@@ -973,6 +981,20 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
   )
 
   ipcMain.handle(
+    IPC_INVOKE.TOOL_CATEGORY_REORDER,
+    async (event, rawPayload: unknown): Promise<ToolCategoryActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = reorderToolCategoryPayloadSchema.parse(rawPayload)
+      const activeProfileId = profileService.getActiveProfile().id
+      const result = await toolsService.reorderCategory(activeProfileId, payload)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
     IPC_INVOKE.TOOL_ADD,
     async (event, rawPayload: unknown): Promise<ToolActionResult> => {
       assertAuthorizedSender(event, windowManager)
@@ -1007,6 +1029,20 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       const toolId = entityIdSchema.parse(rawToolId)
       const activeProfileId = profileService.getActiveProfile().id
       const result = await toolsService.removeTool(activeProfileId, toolId)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.TOOL_REORDER,
+    async (event, rawPayload: unknown): Promise<ToolActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = reorderToolPayloadSchema.parse(rawPayload)
+      const activeProfileId = profileService.getActiveProfile().id
+      const result = await toolsService.reorderTool(activeProfileId, payload)
       if (result.ok) {
         broadcastState()
       }
@@ -1098,6 +1134,125 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       }
     }
   })
+
+  // === Respaldo completo portable (compatible bidireccionalmente con la extensión Nexo en Chrome/Edge/Brave) ===
+  ipcMain.handle(
+    IPC_INVOKE.BACKUP_EXPORT_FULL,
+    async (event): Promise<FullBackupExportResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const mainWindow = windowManager.getWindow()
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: 'La ventana principal no está disponible.' }
+      }
+
+      const activeProfile = profileService.getActiveProfile()
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      const saveResult = await dialog.showSaveDialog(mainWindow, {
+        title: 'Exportar respaldo completo de Nexo (compatible con Chrome/Edge/Brave)',
+        defaultPath: `nexo-respaldo-completo-${dateStamp}.json`,
+        filters: [{ name: 'Respaldo completo Nexo (JSON)', extensions: ['json'] }]
+      })
+
+      if (saveResult.canceled || !saveResult.filePath) {
+        return { ok: false, canceled: true }
+      }
+
+      try {
+        const sessionSnapshot = tabManager.exportProfileSession(activeProfile.id)
+        const toolsLibrary = toolsService.getLibrary(activeProfile.id)
+        const backupPayload = exportDesktopProfileToPortableBackup(sessionSnapshot, toolsLibrary, {
+          theme: activeProfile.theme,
+          autoSuspendMinutes: profileService.getActiveAutoSuspendMinutes()
+        })
+
+        await writeFile(saveResult.filePath, `${JSON.stringify(backupPayload, null, 2)}\n`, 'utf8')
+        return {
+          ok: true,
+          filePath: saveResult.filePath,
+          workspacesCount: backupPayload.workspaces.length,
+          hiddenCollectionsCount: backupPayload.hiddenCollections.length,
+          toolsCount: backupPayload.tools.items.length
+        }
+      } catch {
+        return {
+          ok: false,
+          error: 'No se pudo guardar el archivo de respaldo completo en la ruta seleccionada.'
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.BACKUP_IMPORT_FULL,
+    async (event): Promise<FullBackupImportResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const mainWindow = windowManager.getWindow()
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: 'La ventana principal no está disponible.' }
+      }
+
+      const openResult = await dialog.showOpenDialog(mainWindow, {
+        title: 'Importar respaldo completo de Nexo (Desktop o Extensión Chrome/Edge/Brave)',
+        properties: ['openFile'],
+        filters: [{ name: 'Respaldo completo Nexo (JSON)', extensions: ['json'] }]
+      })
+
+      if (openResult.canceled || openResult.filePaths.length === 0) {
+        return { ok: false, canceled: true }
+      }
+
+      const filePath = openResult.filePaths[0]
+      try {
+        const fileInfo = await stat(filePath)
+        if (fileInfo.size > 10 * 1024 * 1024) {
+          return {
+            ok: false,
+            error: 'El archivo seleccionado supera el tamaño máximo permitido (10 MB).'
+          }
+        }
+        const rawText = await readFile(filePath, 'utf8')
+        const converted = importPortableBackupToDesktopProfile(rawText)
+        if (!converted.ok) {
+          return { ok: false, error: converted.error }
+        }
+
+        const activeProfileId = profileService.getActiveProfile().id
+        tabManager.restoreProfileSession(activeProfileId, converted.data.session)
+
+        let importedToolsCount = 0
+        if (converted.data.toolsImportPayload) {
+          const toolsRes = await toolsService.importLibrary(
+            activeProfileId,
+            converted.data.toolsImportPayload
+          )
+          if (toolsRes.ok) {
+            importedToolsCount = toolsRes.importedToolsCount ?? 0
+          }
+        }
+
+        await profileService.setActiveProfileTheme(converted.data.settings.theme)
+        await profileService.setActiveAutoSuspendMinutes(
+          converted.data.settings.autoSuspendMinutes
+        )
+        windowManager.updateThemeOverlay(converted.data.settings.theme)
+        await sessionPersistence.flushProfile(activeProfileId)
+        broadcastState()
+
+        return {
+          ok: true,
+          workspacesCount: converted.data.summary.workspacesCount,
+          groupsCount: converted.data.summary.groupsCount,
+          tabsCount: converted.data.summary.tabsCount,
+          importedToolsCount
+        }
+      } catch {
+        return {
+          ok: false,
+          error: 'No se pudo leer o aplicar el archivo de respaldo completo.'
+        }
+      }
+    }
+  )
 
   // === Fase 4: Descargas ===
   ipcMain.handle(

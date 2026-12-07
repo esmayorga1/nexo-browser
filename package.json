@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:smoke": "electron-vite build && node tests/integration/electron-smoke.mjs"
+    "test:smoke": "electron-vite build && node tests/integration/electron-smoke.mjs",
+    "ext:build": "vite build --config extension/vite.config.ts",
+    "ext:dev": "vite build --watch --config extension/vite.config.ts",
+    "ext:typecheck": "tsc --noEmit -p extension/tsconfig.json"
   },
   "dependencies": {
     "electron-chrome-extensions": "^4.10.0",

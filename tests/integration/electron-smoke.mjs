@@ -97,6 +97,7 @@ function createTestServer() {
     }
 
     if (requestUrl.pathname === '/oauth-popup') {
+      const requestUserAgent = String(req.headers['user-agent'] ?? '')
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store'
@@ -107,7 +108,11 @@ function createTestServer() {
   <body>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'NEXO_OAUTH_OK' }, '*');
+        window.opener.postMessage({
+          type: 'NEXO_OAUTH_OK',
+          httpUa: ${JSON.stringify(requestUserAgent)},
+          navUa: navigator.userAgent
+        }, '*');
         window.close();
       }
     </script>

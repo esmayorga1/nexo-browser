@@ -32,6 +32,9 @@ function describeFriendlyCause(error: TabErrorInfo): string {
   if (code.includes('TIMED_OUT')) {
     return 'El sitio tardó demasiado en responder. Vuelve a intentarlo en unos segundos.'
   }
+  if (code.includes('CERT_AUTHORITY_INVALID')) {
+    return 'El certificado de seguridad del sitio no es reconocido por el almacén de confianza de Windows. Si estás en una red corporativa con firewall o inspección SSL (por ejemplo Fortinet), solicita instalar el certificado raíz actualizado en Windows.'
+  }
   if (code.includes('CERT_') || code.includes('SSL')) {
     return 'No se pudo establecer una conexión segura con este sitio debido a un problema con su certificado.'
   }

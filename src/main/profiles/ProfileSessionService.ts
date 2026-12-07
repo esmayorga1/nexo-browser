@@ -1,4 +1,4 @@
-import { session, type Session } from 'electron'
+import { app, session, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_AUTO_SUSPEND_MINUTES,
@@ -28,6 +28,7 @@ import type {
 } from '@shared/types'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { resolveSearchEngineUrl } from '../config/AppConfigService'
+import { sanitizeBrowserUserAgent } from '../navigation/userAgent'
 import type { DownloadService } from '../downloads/DownloadService'
 import type { PermissionService } from '../permissions/PermissionService'
 import type { ProfileStoragePort } from '../persistence/StoragePort'
@@ -559,13 +560,9 @@ export class ProfileSessionService {
     }
     this.hardenedPartitions.add(partition)
 
-    // Eliminar tokens "Electron/..." y "nexo-browser/..." del User-Agent manteniendo
-    // la versión real de Chromium para evitar bloqueos falsos en Google Sign-In / OAuth.
-    const cleanUserAgent = targetSession
-      .getUserAgent()
-      .replace(/\sElectron\/[^\s]+/g, '')
-      .replace(/\snexo-browser\/[^\s]+/gi, '')
-      .trim()
+    // Normalizar el User-Agent eliminando tokens "Electron/...", "nexo-browser/...", "Nexo/..."
+    // y aplicando reducción estándar de versión Chromium para compatibilidad con Google Sign-In / OAuth.
+    const cleanUserAgent = sanitizeBrowserUserAgent(targetSession.getUserAgent(), [app.getName()])
     if (cleanUserAgent.length > 0) {
       targetSession.setUserAgent(cleanUserAgent)
     }

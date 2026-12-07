@@ -20,6 +20,7 @@ import {
   attachBrowserShortcuts,
   type BrowserShortcutCallbacks
 } from './navigation/NavigationPolicy'
+import { sanitizeBrowserUserAgent } from './navigation/userAgent'
 import { PermissionService } from './permissions/PermissionService'
 import { FileStorageAdapter } from './persistence/FileStorageAdapter'
 import { SessionPersistenceService } from './persistence/SessionPersistenceService'
@@ -75,11 +76,25 @@ if (process.env.NEXO_USER_DATA_DIR) {
   app.setPath('userData', join(process.env.NEXO_USER_DATA_DIR, 'electron-userdata'))
 }
 
+// Normalizar el User-Agent global de respaldo antes de crear ventanas o popups OAuth
+// (evita filtrar tokens Electron/... o Nexo/... en ventanas emergentes window.open)
+const sanitizedFallbackUserAgent = sanitizeBrowserUserAgent(app.userAgentFallback, [app.getName()])
+if (sanitizedFallbackUserAgent.length > 0) {
+  app.userAgentFallback = sanitizedFallbackUserAgent
+}
+
 // Endurecimiento global: impedir cualquier intento de adjuntar <webview> en toda la aplicación
+// y garantizar User-Agent limpio en todos los WebContents (incluyendo popups OAuth)
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (attachEvent) => {
     attachEvent.preventDefault()
   })
+
+  const currentUa = contents.getUserAgent()
+  const cleanUa = sanitizeBrowserUserAgent(currentUa, [app.getName()])
+  if (cleanUa && cleanUa !== currentUa) {
+    contents.setUserAgent(cleanUa)
+  }
 })
 
 let appContext: AppContext | null = null
@@ -841,7 +856,7 @@ async function runIntegratedSmokeTest(smokeBaseUrl: string, ctx: AppContext): Pr
       }
     }
 
-    // Comprobar apertura real de ventana emergente OAuth (window.open + window.opener.postMessage)
+    // Comprobar apertura real de ventana emergente OAuth (window.open + window.opener.postMessage + UA limpio)
     const oauthPopupUrl = `${baseUrl}/oauth-popup`
     const popupCheckResult = (await pinnedView.webContents.executeJavaScript(
       `new Promise((resolve) => {
@@ -849,7 +864,11 @@ async function runIntegratedSmokeTest(smokeBaseUrl: string, ctx: AppContext): Pr
         window.addEventListener('message', (event) => {
           if (event.data && event.data.type === 'NEXO_OAUTH_OK') {
             clearTimeout(timer);
-            resolve('ok');
+            const httpUa = String(event.data.httpUa || '');
+            const navUa = String(event.data.navUa || '');
+            const leakPattern = /(Electron|nexo-browser|Nexo)\\//i;
+            const uaClean = httpUa.length > 0 && navUa.length > 0 && !leakPattern.test(httpUa) && !leakPattern.test(navUa);
+            resolve(uaClean ? 'ok' : 'ua-leak:' + httpUa + '|' + navUa);
           }
         });
         const popup = window.open(${JSON.stringify(oauthPopupUrl)}, 'nexo_oauth_test', 'width=500,height=600');

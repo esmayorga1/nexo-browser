@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "Nexo — Panel Lateral de Productividad",
+  "short_name": "Nexo",
+  "version": "0.1.0",
+  "description": "Barra lateral vertical de Nexo para Chrome, Edge y Brave: espacios de trabajo, colecciones ocultables, biblioteca personal de Herramientas, selector MRU, paleta Ctrl+K y ahorro de memoria.",
+  "icons": {
+    "128": "icons/icon.png",
+    "256": "icons/icon.png"
+  },
+  "action": {
+    "default_title": "Mostrar u ocultar barra Nexo (Alt+B)",
+    "default_icon": {
+      "128": "icons/icon.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+B"
+      },
+      "description": "Mostrar u ocultar la barra lateral Nexo"
+    },
+    "open-command-palette": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+K"
+      },
+      "description": "Abrir paleta rápida Ctrl+K en Nexo"
+    },
+    "mru-quick-switch": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "Alternar al instante a la última pestaña usada (MRU estilo Ctrl+Tab)"
+    },
+    "open-mru-switcher": {
+      "suggested_key": {
+        "default": "Alt+Shift+Q"
+      },
+      "description": "Abrir selector visual MRU de pestañas recientes en Nexo"
+    }
+  }
+}

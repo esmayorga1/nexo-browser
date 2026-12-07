@@ -1,6 +1,7 @@
 import type { HandlerDetails, WebContents } from 'electron'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { resolveAppIconPath } from '../window/appIcon'
+import { sanitizeBrowserUserAgent } from './userAgent'
 
 export interface NavigationGuardCallbacks {
   partition: string
@@ -18,8 +19,9 @@ export interface PopupWindowDecisionInput {
 
 const POPUP_FEATURE_PATTERN = /\b(width|height|left|top|popup|menubar|toolbar|location|status)\b/i
 const OAUTH_HOST_PATTERN =
-  /(^|\.)(accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|auth\.openai\.com|auth0\.com|okta\.com)$/i
-const OAUTH_PATH_PATTERN = /\/(oauth|oauth2|authorize|signin\/oauth|v2\/authorize)\b/i
+  /(^|\.)(accounts\.google\.com|accounts\.youtube\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|auth\.openai\.com|auth0\.com|okta\.com)$/i
+const OAUTH_PATH_PATTERN =
+  /\/(oauth|oauth2|authorize|signin\/oauth|v2\/authorize|v3\/signin|signin\/v2|googlepopupredirect|googlepopupcallback)\b/i
 
 function isLikelyAuthPopupUrl(rawUrl: string): boolean {
   try {
@@ -139,8 +141,9 @@ export function attachNavigationGuards(
     const isSameExtensionOrigin =
       currentUrl.startsWith('chrome-extension://') &&
       callbacks.isAllowedExtensionUrl?.(url) === true
+    const isAboutBlank = url === 'about:blank' || url.startsWith('about:blank#')
 
-    if (!isAllowedRemoteUrl(url) && !isSameExtensionOrigin && url !== 'about:blank') {
+    if (!isAllowedRemoteUrl(url) && !isSameExtensionOrigin && !isAboutBlank) {
       event.preventDefault()
       callbacks.onBlockedNavigation?.(url, 'Protocolo bloqueado durante la navegación.')
     }
@@ -149,7 +152,7 @@ export function attachNavigationGuards(
   webContents.setWindowOpenHandler((details: HandlerDetails) => {
     const { url } = details
     const currentUrl = webContents.getURL()
-    const isBlankBootstrap = url === '' || url === 'about:blank'
+    const isBlankBootstrap = url === '' || url === 'about:blank' || url.startsWith('about:blank#')
     const isExtensionOrigin =
       currentUrl.startsWith('chrome-extension://') &&
       callbacks.isAllowedExtensionUrl?.(url) === true
@@ -169,6 +172,7 @@ export function attachNavigationGuards(
           height,
           minWidth: 360,
           minHeight: 420,
+          center: true,
           ...(appIconPath ? { icon: appIconPath } : {}),
           autoHideMenuBar: true,
           show: process.env.NEXO_SMOKE_TEST !== '1',
@@ -192,6 +196,13 @@ export function attachNavigationGuards(
 
   webContents.on('did-create-window', (childWindow) => {
     childWindow.setMenuBarVisibility(false)
+    const popupUa = sanitizeBrowserUserAgent(childWindow.webContents.getUserAgent())
+    if (popupUa.length > 0) {
+      childWindow.webContents.setUserAgent(popupUa)
+    }
+    if (process.env.NEXO_SMOKE_TEST !== '1' && !childWindow.isDestroyed()) {
+      childWindow.focus()
+    }
     attachNavigationGuards(childWindow.webContents, callbacks)
   })
 }

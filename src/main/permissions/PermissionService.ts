@@ -34,7 +34,7 @@ export function normalizePermissionOrigin(rawUrl: string | undefined): string | 
 
 function mapElectronPermission(
   rawPermission: string
-): ManagedPermissionType | 'clipboard-write-auto' | null {
+): ManagedPermissionType | 'clipboard-write-auto' | 'storage-access-https' | null {
   switch (rawPermission) {
     case 'media':
     case 'mediaKeySystem':
@@ -49,6 +49,9 @@ function mapElectronPermission(
       return 'clipboard-read'
     case 'clipboard-sanitized-write':
       return 'clipboard-write-auto'
+    case 'storage-access':
+    case 'top-level-storage-access':
+      return 'storage-access-https'
     case 'fullscreen':
       return 'fullscreen'
     default:
@@ -174,6 +177,10 @@ export class PermissionService {
       return true
     }
 
+    if (mapped === 'storage-access-https') {
+      return origin.startsWith('https://')
+    }
+
     const rule = this.findRule(profileId, origin, mapped)
     if (rule) {
       return rule.decision === 'allow'
@@ -205,6 +212,11 @@ export class PermissionService {
 
     if (mapped === 'clipboard-write-auto') {
       callback(true)
+      return
+    }
+
+    if (mapped === 'storage-access-https') {
+      callback(origin.startsWith('https://'))
       return
     }
 

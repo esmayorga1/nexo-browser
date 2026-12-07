@@ -1,0 +1,403 @@
+import { isAllowedRemoteUrl } from '@shared/url'
+import { buildActiveSessionBackup } from '../services/fullBackup'
+import { recordMruActivation, removeMruTab } from '../services/mruHistory'
+import { loadPersistedExtensionState, savePersistedExtensionState } from '../services/storage'
+import { queryCurrentWindowState } from '../services/chromeTabsBridge'
+import type { PersistedNexoExtensionState } from '../types/extension'
+
+const STORAGE_KEY = 'nexo_extension_state_v1'
+const MRU_STORAGE_KEY = 'nexo_mru_by_window_v1'
+const THUMBNAILS_SESSION_KEY = 'nexo_tab_thumbnails_v1'
+const AUTO_SUSPEND_ALARM = 'nexo-auto-suspend-sweep'
+const CONTEXT_MENU_TOGGLE_ID = 'nexo-toggle-sidepanel'
+const SIDEPANEL_PORT_PREFIX = 'nexo-sidepanel:'
+const MAX_STORED_THUMBNAILS = 24
+
+const openPanelsByWindow = new Map<number, chrome.runtime.Port>()
+let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
+let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
+
+async function captureActiveTabThumbnail(windowId: number, tabId: number): Promise<void> {
+  if (!chrome.storage?.session || !chrome.tabs?.captureVisibleTab) return
+  try {
+    const rawTabs = await chrome.tabs.query({ windowId, active: true })
+    const active = rawTabs[0]
+    if (!active || active.id !== tabId) return
+    const tabUrl = active.url ?? ''
+    if (!isAllowedRemoteUrl(tabUrl)) return
+
+    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
+      format: 'jpeg',
+      quality: 35
+    })
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) return
+
+    const raw = await chrome.storage.session.get<Record<string, unknown>>(THUMBNAILS_SESSION_KEY)
+    const current =
+      raw[THUMBNAILS_SESSION_KEY] && typeof raw[THUMBNAILS_SESSION_KEY] === 'object'
+        ? { ...(raw[THUMBNAILS_SESSION_KEY] as Record<string, string>) }
+        : {}
+
+    const key = String(tabId)
+    delete current[key]
+    current[key] = dataUrl
+
+    const keys = Object.keys(current)
+    if (keys.length > MAX_STORED_THUMBNAILS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_STORED_THUMBNAILS)) {
+        delete current[oldKey]
+      }
+    }
+
+    await chrome.storage.session.set({ [THUMBNAILS_SESSION_KEY]: current })
+  } catch {
+    // Algunas pestañas protegidas o minimizadas no permiten captura visible
+  }
+}
+
+function scheduleThumbnailCapture(windowId: number, tabId: number, delayMs = 350): void {
+  if (thumbnailCaptureTimer !== null) {
+    clearTimeout(thumbnailCaptureTimer)
+  }
+  thumbnailCaptureTimer = setTimeout(() => {
+    thumbnailCaptureTimer = null
+    void captureActiveTabThumbnail(windowId, tabId)
+  }, delayMs)
+}
+
+async function removeTabThumbnail(tabId: number): Promise<void> {
+  if (!chrome.storage?.session) return
+  try {
+    const raw = await chrome.storage.session.get<Record<string, unknown>>(THUMBNAILS_SESSION_KEY)
+    const current = raw[THUMBNAILS_SESSION_KEY] as Record<string, string> | undefined
+    if (!current || !(String(tabId) in current)) return
+    const next = { ...current }
+    delete next[String(tabId)]
+    await chrome.storage.session.set({ [THUMBNAILS_SESSION_KEY]: next })
+  } catch {
+    // Ignorar errores transitorios
+  }
+}
+
+async function captureActiveSessionBackup(): Promise<void> {
+  try {
+    const { tabs, groups } = await queryCurrentWindowState()
+    if (tabs.length === 0) return
+
+    const state = await loadPersistedExtensionState()
+    const activeWs =
+      state.workspaces.find((ws) => ws.id === state.activeWorkspaceId) ?? state.workspaces[0]
+    if (!activeWs) return
+
+    const nextBackup = buildActiveSessionBackup(activeWs.id, activeWs.name, tabs, groups)
+    if (!nextBackup) {
+      // Nunca sobrescribir un respaldo real con una ventana vacía de solo "Nueva pestaña"
+      return
+    }
+
+    await savePersistedExtensionState({
+      ...state,
+      lastSessionBackup: nextBackup
+    })
+  } catch {
+    // No interrumpir el service worker ante errores transitorios de ventana cerrada
+  }
+}
+
+function scheduleSessionBackup(): void {
+  if (sessionBackupTimer !== null) {
+    clearTimeout(sessionBackupTimer)
+  }
+  sessionBackupTimer = setTimeout(() => {
+    sessionBackupTimer = null
+    void captureActiveSessionBackup()
+  }, 1500)
+}
+
+type MruMap = Record<string, number[]>
+
+async function loadMruMap(): Promise<MruMap> {
+  try {
+    const raw = await chrome.storage.local.get<Record<string, unknown>>(MRU_STORAGE_KEY)
+    const map = raw[MRU_STORAGE_KEY]
+    if (map && typeof map === 'object') {
+      return map as MruMap
+    }
+  } catch {
+    // Ignorar errores transitorios
+  }
+  return {}
+}
+
+async function saveMruMap(map: MruMap): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [MRU_STORAGE_KEY]: map })
+  } catch {
+    // Ignorar errores transitorios
+  }
+}
+
+async function handleTabActivated(windowId: number, tabId: number): Promise<void> {
+  const key = String(windowId)
+  const map = await loadMruMap()
+  const current = Array.isArray(map[key]) ? map[key] : []
+  map[key] = recordMruActivation(current, tabId)
+  await saveMruMap(map)
+}
+
+async function handleTabRemoved(windowId: number, tabId: number): Promise<void> {
+  const key = String(windowId)
+  const map = await loadMruMap()
+  const current = Array.isArray(map[key]) ? map[key] : []
+  if (!current.includes(tabId)) return
+  map[key] = removeMruTab(current, tabId)
+  await saveMruMap(map)
+}
+
+async function performQuickMruSwitch(preferredWindowId?: number): Promise<void> {
+  try {
+    let windowId = preferredWindowId
+    if (typeof windowId !== 'number') {
+      const currentWin = await chrome.windows.getCurrent()
+      windowId = currentWin.id
+    }
+    if (typeof windowId !== 'number') return
+
+    const rawTabs = await chrome.tabs.query({ windowId })
+    if (rawTabs.length < 2) return
+
+    const activeTab = rawTabs.find((t) => t.active && typeof t.id === 'number')
+    const map = await loadMruMap()
+    const historyIds = Array.isArray(map[String(windowId)]) ? map[String(windowId)] : []
+
+    const validTabIds = new Set(
+      rawTabs.map((t) => t.id).filter((id): id is number => typeof id === 'number')
+    )
+
+    // Buscar la primera pestaña del historial MRU distinta a la activa actual
+    let targetTabId: number | null = null
+    for (const id of historyIds) {
+      if (id !== activeTab?.id && validTabIds.has(id)) {
+        targetTabId = id
+        break
+      }
+    }
+
+    // Respaldo: usar lastAccessed de Chrome si aún no había historial previo
+    if (targetTabId === null) {
+      const fallback = rawTabs
+        .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number' && !t.active)
+        .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]
+      targetTabId = fallback?.id ?? null
+    }
+
+    if (targetTabId !== null) {
+      await chrome.tabs.update(targetTabId, { active: true })
+    }
+  } catch {
+    // Ignorar errores si la ventana o pestaña se cerró
+  }
+}
+
+async function openPanelAndNotify(messageType: string, windowId?: number): Promise<void> {
+  try {
+    if (typeof windowId === 'number') {
+      await chrome.sidePanel.open({ windowId })
+    } else {
+      const current = await chrome.windows.getCurrent()
+      if (typeof current.id === 'number') {
+        await chrome.sidePanel.open({ windowId: current.id })
+      }
+    }
+  } catch {
+    // Si ya estaba abierto, solo enviamos el mensaje al panel
+  }
+  setTimeout(() => {
+    void chrome.runtime.sendMessage({ type: messageType }).catch(() => {
+      // El panel puede estar cargando todavía
+    })
+  }, 120)
+}
+
+async function configureSidePanelBehavior(): Promise<void> {
+  try {
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+  } catch {
+    // Algunos navegadores Chromium antiguos pueden no exponer setPanelBehavior
+  }
+}
+
+function ensureAutoSuspendAlarm(): void {
+  try {
+    void chrome.alarms.create(AUTO_SUSPEND_ALARM, {
+      delayInMinutes: 1,
+      periodInMinutes: 1
+    })
+  } catch {
+    // Ignorar si alarms no está disponible
+  }
+}
+
+async function runAutoSuspendSweep(): Promise<void> {
+  try {
+    const raw = await chrome.storage.local.get<Record<string, PersistedNexoExtensionState>>(STORAGE_KEY)
+    const state = raw[STORAGE_KEY]
+    const thresholdMinutes = state?.settings?.autoSuspendMinutes ?? 0
+    if (thresholdMinutes <= 0) {
+      return
+    }
+
+    const thresholdMs = thresholdMinutes * 60_000
+    const now = Date.now()
+    const tabs = await chrome.tabs.query({})
+
+    for (const tab of tabs) {
+      if (
+        typeof tab.id !== 'number' ||
+        tab.active ||
+        tab.pinned ||
+        tab.discarded ||
+        tab.audible
+      ) {
+        continue
+      }
+      const tabUrl = tab.url ?? ''
+      if (!isAllowedRemoteUrl(tabUrl)) {
+        continue
+      }
+      const lastAccessed = tab.lastAccessed ?? now
+      if (now - lastAccessed >= thresholdMs) {
+        try {
+          await chrome.tabs.discard(tab.id)
+        } catch {
+          // La pestaña puede haberse cerrado o no ser descartable
+        }
+      }
+    }
+  } catch {
+    // No interrumpir el service worker ante errores transitorios
+  }
+}
+
+function ensureContextMenu(): void {
+  if (!chrome.contextMenus) return
+  try {
+    chrome.contextMenus.removeAll(() => {
+      try {
+        chrome.contextMenus.create({
+          id: CONTEXT_MENU_TOGGLE_ID,
+          title: 'Mostrar / ocultar barra lateral Nexo (Alt+B)',
+          contexts: ['page', 'frame', 'selection', 'link', 'image']
+        })
+      } catch {
+        // Ignorar si ya existe en una recarga concurrente
+      }
+    })
+  } catch {
+    // Ignorar si contextMenus no está disponible
+  }
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port.name.startsWith(SIDEPANEL_PORT_PREFIX)) return
+  const windowId = Number(port.name.slice(SIDEPANEL_PORT_PREFIX.length))
+  if (!Number.isInteger(windowId)) return
+
+  openPanelsByWindow.set(windowId, port)
+  port.onDisconnect.addListener(() => {
+    if (openPanelsByWindow.get(windowId) === port) {
+      openPanelsByWindow.delete(windowId)
+    }
+  })
+})
+
+if (chrome.contextMenus) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== CONTEXT_MENU_TOGGLE_ID) return
+    const windowId = tab?.windowId
+    if (typeof windowId !== 'number') return
+
+    // Síncrono para preservar el gesto de usuario requerido por chrome.sidePanel.open
+    const activePort = openPanelsByWindow.get(windowId)
+    if (activePort) {
+      try {
+        activePort.postMessage({ type: 'NEXO_CLOSE_PANEL' })
+        return
+      } catch {
+        openPanelsByWindow.delete(windowId)
+      }
+    }
+
+    void chrome.sidePanel.open({ windowId }).catch(() => {
+      // Ignorar si la ventana no admite panel lateral
+    })
+  })
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void configureSidePanelBehavior()
+  ensureAutoSuspendAlarm()
+  ensureContextMenu()
+})
+
+void configureSidePanelBehavior()
+ensureAutoSuspendAlarm()
+ensureContextMenu()
+
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  void handleTabActivated(activeInfo.windowId, activeInfo.tabId)
+  scheduleThumbnailCapture(activeInfo.windowId, activeInfo.tabId, 280)
+  scheduleSessionBackup()
+})
+
+chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
+  void handleTabRemoved(removeInfo.windowId, tabId)
+  void removeTabThumbnail(tabId)
+  scheduleSessionBackup()
+})
+
+chrome.tabs.onCreated.addListener(() => {
+  scheduleSessionBackup()
+})
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab.active) {
+    scheduleThumbnailCapture(tab.windowId, tabId, 450)
+  }
+  if ('url' in changeInfo || 'pinned' in changeInfo || 'groupId' in changeInfo || 'title' in changeInfo) {
+    scheduleSessionBackup()
+  }
+})
+
+chrome.tabs.onMoved.addListener(() => {
+  scheduleSessionBackup()
+})
+
+if (chrome.tabGroups) {
+  chrome.tabGroups.onCreated.addListener(() => scheduleSessionBackup())
+  chrome.tabGroups.onUpdated.addListener(() => scheduleSessionBackup())
+  chrome.tabGroups.onRemoved.addListener(() => scheduleSessionBackup())
+}
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command === 'open-command-palette') {
+    void openPanelAndNotify('NEXO_OPEN_COMMAND_PALETTE', tab?.windowId)
+    return
+  }
+
+  if (command === 'mru-quick-switch') {
+    void performQuickMruSwitch(tab?.windowId)
+    return
+  }
+
+  if (command === 'open-mru-switcher') {
+    void openPanelAndNotify('NEXO_OPEN_MRU_SWITCHER', tab?.windowId)
+  }
+})
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_SUSPEND_ALARM) {
+    void runAutoSuspendSweep()
+    void captureActiveSessionBackup()
+  }
+})

@@ -275,6 +275,12 @@ export const updateToolCategoryPayloadSchema = z.object({
   color: accentColorSchema.optional()
 })
 
+export const reorderToolCategoryPayloadSchema = z.object({
+  draggedCategoryId: entityIdSchema,
+  targetCategoryId: entityIdSchema,
+  position: z.enum(['before', 'after'])
+})
+
 export const addToolPayloadSchema = z.object({
   name: toolNameSchema,
   url: z.string().trim().min(1).max(4096),
@@ -290,6 +296,12 @@ export const updateToolPayloadSchema = z.object({
   description: toolDescriptionSchema.optional(),
   categoryId: entityIdSchema.optional(),
   favicon: z.string().max(4096).nullable().optional()
+})
+
+export const reorderToolPayloadSchema = z.object({
+  draggedToolId: entityIdSchema,
+  targetToolId: entityIdSchema,
+  position: z.enum(['before', 'after'])
 })
 
 export const toolsExportFileSchema = z.object({

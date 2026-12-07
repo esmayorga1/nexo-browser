@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Upload,
   Wrench,
   X,
   Zap
@@ -271,9 +272,15 @@ export function BrowserHubModal(): JSX.Element | null {
   const setAutoSuspendMinutes = useBrowserStore((state) => state.setAutoSuspendMinutes)
   const getCacheSize = useBrowserStore((state) => state.getCacheSize)
   const clearBrowsingData = useBrowserStore((state) => state.clearBrowsingData)
+  const exportFullBackup = useBrowserStore((state) => state.exportFullBackup)
+  const importFullBackup = useBrowserStore((state) => state.importFullBackup)
   const clearHubActionError = useBrowserStore((state) => state.clearHubActionError)
 
   const [lastSuspendMessage, setLastSuspendMessage] = useState<string | null>(null)
+  const [backupMessage, setBackupMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null
+  )
+  const [isBusyBackup, setIsBusyBackup] = useState<boolean>(false)
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number | null>(null)
   const [clearCacheChecked, setClearCacheChecked] = useState<boolean>(true)
   const [clearCookiesChecked, setClearCookiesChecked] = useState<boolean>(false)
@@ -1520,6 +1527,86 @@ export function BrowserHubModal(): JSX.Element | null {
                 {lastClearMessage && (
                   <p className="mt-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                     {lastClearMessage}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[#e2e5ec] bg-[#ffffff] p-4 dark:border-[#2a303d] dark:bg-[#1b202b]">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64748b] dark:text-[#94a3b8]">
+                  Respaldo completo y sincronización con extensión Nexo (Chrome / Edge / Brave)
+                </h3>
+                <p className="mt-1 text-xs leading-5 text-[#64748b] dark:text-[#94a3b8]">
+                  Exporta o importa en un solo archivo JSON todos tus espacios, colecciones visibles y ocultas, pestañas, herramientas y ajustes. El mismo archivo funciona en Nexo Desktop y en la extensión Nexo para Chrome, Edge o Brave.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusyBackup}
+                    onClick={async () => {
+                      setIsBusyBackup(true)
+                      setBackupMessage(null)
+                      try {
+                        const res = await exportFullBackup()
+                        if (res.ok) {
+                          setBackupMessage({
+                            kind: 'ok',
+                            text: `Respaldo completo exportado (${res.workspacesCount ?? 0} espacios, ${res.hiddenCollectionsCount ?? 0} colecciones ocultas, ${res.toolsCount ?? 0} herramientas).`
+                          })
+                        } else if (!res.canceled) {
+                          setBackupMessage({
+                            kind: 'err',
+                            text: res.error ?? 'No se pudo exportar el respaldo completo.'
+                          })
+                        }
+                      } finally {
+                        setIsBusyBackup(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Exportar respaldo completo (.json)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isBusyBackup}
+                    onClick={async () => {
+                      setIsBusyBackup(true)
+                      setBackupMessage(null)
+                      try {
+                        const res = await importFullBackup()
+                        if (res.ok) {
+                          setBackupMessage({
+                            kind: 'ok',
+                            text: `Respaldo importado: ${res.workspacesCount ?? 0} espacios, ${res.groupsCount ?? 0} colecciones, ${res.tabsCount ?? 0} pestañas y ${res.importedToolsCount ?? 0} herramientas nuevas.`
+                          })
+                        } else if (!res.canceled) {
+                          setBackupMessage({
+                            kind: 'err',
+                            text: res.error ?? 'No se pudo importar el respaldo completo.'
+                          })
+                        }
+                      } finally {
+                        setIsBusyBackup(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dbe5] bg-[#f8f9fc] px-3.5 py-2 text-xs font-semibold text-[#334155] transition-colors hover:bg-[#eef2f7] disabled:opacity-60 dark:border-[#323a4d] dark:bg-[#141824] dark:text-[#e2e8f0] dark:hover:bg-[#222839]"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Importar respaldo completo (.json)</span>
+                  </button>
+                </div>
+
+                {backupMessage && (
+                  <p
+                    className={`mt-2.5 text-xs font-medium ${
+                      backupMessage.kind === 'ok'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {backupMessage.text}
                   </p>
                 )}
               </div>

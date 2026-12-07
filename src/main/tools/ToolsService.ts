@@ -8,6 +8,8 @@ import {
 import type {
   AddToolPayload,
   CreateToolCategoryPayload,
+  ReorderToolCategoryPayload,
+  ReorderToolPayload,
   ToolActionResult,
   ToolCategory,
   ToolCategoryActionResult,
@@ -218,6 +220,42 @@ export class ToolsService {
     return { ok: true, category: { ...removed } }
   }
 
+  public async reorderCategory(
+    profileId: string,
+    payload: ReorderToolCategoryPayload
+  ): Promise<ToolCategoryActionResult> {
+    await this.ensureLoaded(profileId)
+    const library = this.getOrCreateLibrary(profileId)
+
+    if (payload.draggedCategoryId === payload.targetCategoryId) {
+      const same = library.categories.find((cat) => cat.id === payload.draggedCategoryId)
+      return same
+        ? { ok: true, category: { ...same } }
+        : { ok: false, error: 'No se encontró la categoría especificada.' }
+    }
+
+    const draggedIdx = library.categories.findIndex((cat) => cat.id === payload.draggedCategoryId)
+    if (draggedIdx === -1) {
+      return { ok: false, error: 'No se encontró la categoría a mover.' }
+    }
+
+    const [dragged] = library.categories.splice(draggedIdx, 1)
+    const targetIdx = library.categories.findIndex((cat) => cat.id === payload.targetCategoryId)
+    if (targetIdx === -1) {
+      library.categories.splice(draggedIdx, 0, dragged)
+      return { ok: false, error: 'No se encontró la categoría de destino.' }
+    }
+
+    const insertAt = payload.position === 'before' ? targetIdx : targetIdx + 1
+    library.categories.splice(insertAt, 0, dragged)
+    library.categories.forEach((cat, order) => {
+      cat.order = order
+    })
+
+    await this.persist(profileId, library)
+    return { ok: true, category: { ...dragged } }
+  }
+
   public async addTool(profileId: string, payload: AddToolPayload): Promise<ToolActionResult> {
     await this.ensureLoaded(profileId)
     const library = this.getOrCreateLibrary(profileId)
@@ -347,6 +385,38 @@ export class ToolsService {
     const [removed] = library.items.splice(idx, 1)
     await this.persist(profileId, library)
     return { ok: true, tool: { ...removed } }
+  }
+
+  public async reorderTool(
+    profileId: string,
+    payload: ReorderToolPayload
+  ): Promise<ToolActionResult> {
+    await this.ensureLoaded(profileId)
+    const library = this.getOrCreateLibrary(profileId)
+
+    if (payload.draggedToolId === payload.targetToolId) {
+      const same = library.items.find((item) => item.id === payload.draggedToolId)
+      return same
+        ? { ok: true, tool: { ...same } }
+        : { ok: false, error: 'No se encontró la herramienta especificada.' }
+    }
+
+    const draggedIdx = library.items.findIndex((item) => item.id === payload.draggedToolId)
+    if (draggedIdx === -1) {
+      return { ok: false, error: 'No se encontró la herramienta a mover.' }
+    }
+
+    const [dragged] = library.items.splice(draggedIdx, 1)
+    const targetIdx = library.items.findIndex((item) => item.id === payload.targetToolId)
+    if (targetIdx === -1) {
+      library.items.splice(draggedIdx, 0, dragged)
+      return { ok: false, error: 'No se encontró la herramienta de destino.' }
+    }
+
+    const insertAt = payload.position === 'before' ? targetIdx : targetIdx + 1
+    library.items.splice(insertAt, 0, dragged)
+    await this.persist(profileId, library)
+    return { ok: true, tool: { ...dragged } }
   }
 
   public async exportLibrary(profileId: string): Promise<{
