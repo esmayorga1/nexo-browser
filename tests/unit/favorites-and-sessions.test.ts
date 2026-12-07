@@ -19,8 +19,17 @@ import {
   exportDesktopProfileToPortableBackup,
   importPortableBackupToDesktopProfile
 } from '../../src/main/persistence/fullBackupBridge'
-import { importFullExtensionBackupFromJson } from '../../extension/src/services/fullBackup'
+import {
+  buildActiveSessionBackup,
+  importFullExtensionBackupFromJson
+} from '../../extension/src/services/fullBackup'
 import { createDefaultToolsLibrary } from '../../extension/src/services/toolsLibrary'
+import {
+  createDefaultPersistedState,
+  isSensitiveSessionUrl,
+  isTabEligibleForDiscard
+} from '../../extension/src/services/workspacesAndCollections'
+import type { LiveChromeTab } from '../../extension/src/types/extension'
 
 describe('Favoritos 3×3 estilo Arc (compartido Desktop y Extensión)', () => {
   it('normaliza URLs válidas y rechaza esquemas inseguros', () => {
@@ -286,5 +295,93 @@ describe('Respaldo bidireccional con Favoritos 3×3 (Desktop ↔ Extensión)', (
       'https://outlook.office.com/mail/',
       'https://emergencia.igac.gov.co/'
     ])
+  })
+})
+
+describe('Protección de sesiones de correo y auto-restauración en Extensión MV3', () => {
+  it('protege correos web, SSO, videollamadas y Favoritos 3×3 contra suspensión (chrome.tabs.discard)', () => {
+    expect(isSensitiveSessionUrl('https://mail.google.com/mail/u/0/#inbox')).toBe(true)
+    expect(isSensitiveSessionUrl('https://outlook.office.com/mail/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://correo.empresa.gov.co/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://webmail.ejemplo.com/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://portal.ejemplo.com/roundcube/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://login.microsoftonline.com/common/oauth2')).toBe(true)
+    expect(isSensitiveSessionUrl('https://meet.google.com/abc-defg-hij')).toBe(true)
+    expect(isSensitiveSessionUrl('https://docs.python.org/3/')).toBe(false)
+
+    const makeTab = (url: string): LiveChromeTab => ({
+      id: 10,
+      index: 0,
+      windowId: 1,
+      title: 'Test',
+      url,
+      favicon: null,
+      active: false,
+      pinned: false,
+      discarded: false,
+      audible: false,
+      groupId: -1,
+      lastAccessed: 1000
+    })
+
+    expect(isTabEligibleForDiscard(makeTab('https://outlook.office.com/mail/'))).toBe(false)
+    expect(
+      isTabEligibleForDiscard(makeTab('https://sigac.igac.gov.co/forestWorkplace/'), [
+        'https://sigac.igac.gov.co/'
+      ])
+    ).toBe(false)
+    expect(
+      isTabEligibleForDiscard(makeTab('https://docs.python.org/3/'), [
+        'https://sigac.igac.gov.co/'
+      ])
+    ).toBe(true)
+  })
+
+  it('conserva la pestaña activa en el respaldo y activa auto-restauración sin suspender por defecto', () => {
+    const defaults = createDefaultPersistedState(1000)
+    expect(defaults.settings.autoSuspendMinutes).toBe(0)
+    expect(defaults.settings.autoRestoreSessionOnStartup).toBe(true)
+
+    const backup = buildActiveSessionBackup(
+      'ws-general',
+      'General',
+      [
+        {
+          id: 1,
+          index: 0,
+          windowId: 1,
+          title: 'Correo',
+          url: 'https://outlook.office.com/mail/',
+          favicon: null,
+          active: false,
+          pinned: true,
+          discarded: false,
+          audible: false,
+          groupId: -1,
+          lastAccessed: 1000
+        },
+        {
+          id: 2,
+          index: 1,
+          windowId: 1,
+          title: 'SIGAC',
+          url: 'https://sigac.igac.gov.co/',
+          favicon: null,
+          active: true,
+          pinned: false,
+          discarded: false,
+          audible: false,
+          groupId: -1,
+          lastAccessed: 2000
+        }
+      ],
+      [],
+      5000
+    )
+
+    expect(backup).not.toBeNull()
+    expect(backup?.activeTabUrl).toBe('https://sigac.igac.gov.co/')
+    expect(backup?.pinnedTabs).toHaveLength(1)
+    expect(backup?.tabs).toHaveLength(1)
   })
 })

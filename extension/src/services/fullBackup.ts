@@ -82,6 +82,7 @@ const activeSessionBackupSchema = z.object({
   workspaceId: z.string().min(1).max(128),
   workspaceName: z.string().trim().min(1).max(40),
   savedAt: z.number().finite().nonnegative(),
+  activeTabUrl: z.string().max(4096).nullable().optional().default(null),
   pinnedTabs: z.array(savedTabSnapshotSchema).max(200).default([]),
   tabs: z.array(savedTabSnapshotSchema).max(500).default([])
 })
@@ -112,7 +113,8 @@ export const nexoFullBackupSchema = z.object({
   settings: z
     .object({
       theme: z.enum(['light', 'dark']).default('light'),
-      autoSuspendMinutes: z.number().int().min(0).max(1440).default(30)
+      autoSuspendMinutes: z.number().int().min(0).max(1440).default(0),
+      autoRestoreSessionOnStartup: z.boolean().optional().default(true)
     })
     .optional(),
   lastSessionBackup: activeSessionBackupSchema.nullable().optional()
@@ -176,10 +178,13 @@ export function buildActiveSessionBackup(
     return null
   }
 
+  const activeTab = tabs.find((tab) => tab.active && isAllowedRemoteUrl(tab.url))
+
   return {
     workspaceId,
     workspaceName: workspaceName.trim() || 'General',
     savedAt: now,
+    activeTabUrl: activeTab ? activeTab.url : null,
     pinnedTabs,
     tabs: normalAndGroupedTabs
   }
@@ -341,12 +346,17 @@ export function importFullExtensionBackupFromJson(
     )
     const tabs = sanitizeSavedTabs(data.lastSessionBackup.tabs)
     if (pinnedTabs.length > 0 || tabs.length > 0) {
+      const safeActiveUrl =
+        data.lastSessionBackup.activeTabUrl && isAllowedRemoteUrl(data.lastSessionBackup.activeTabUrl)
+          ? data.lastSessionBackup.activeTabUrl
+          : null
       safeSessionBackup = {
         workspaceId: validWsIds.has(data.lastSessionBackup.workspaceId)
           ? data.lastSessionBackup.workspaceId
           : activeWorkspaceId,
         workspaceName: data.lastSessionBackup.workspaceName,
         savedAt: data.lastSessionBackup.savedAt,
+        activeTabUrl: safeActiveUrl,
         pinnedTabs,
         tabs
       }
@@ -391,7 +401,8 @@ export function importFullExtensionBackupFromJson(
     },
     settings: {
       theme: data.settings?.theme ?? 'light',
-      autoSuspendMinutes: data.settings?.autoSuspendMinutes ?? 30
+      autoSuspendMinutes: data.settings?.autoSuspendMinutes ?? 0,
+      autoRestoreSessionOnStartup: data.settings?.autoRestoreSessionOnStartup !== false
     },
     lastSessionBackup: safeSessionBackup
   }

@@ -34,6 +34,7 @@ import {
   navigateAndPinChromeTab,
   openChromeAppearanceSettings,
   openChromeShortcutsSettings,
+  openChromeSiteDataSettings,
   openChromeStartupSettings,
   openSavedTabsWithGroups,
   queryCurrentWindowState,
@@ -111,6 +112,8 @@ interface NexoExtensionStore {
   quickSwitchPreviousTab: () => Promise<void>
   openShortcutsSettings: () => Promise<void>
   openStartupSettings: () => Promise<void>
+  openSiteDataSettings: () => Promise<void>
+  setAutoRestoreSessionOnStartup: (enabled: boolean) => Promise<void>
   saveCurrentSessionBackupNow: () => Promise<boolean>
   restoreLastSessionBackup: () => Promise<boolean>
   exportFullBackupJson: () => string
@@ -489,13 +492,14 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
         }
       }
 
+      const favoriteUrls = (get().persisted.favorites ?? []).map((f) => f.url)
       set({
         windowId,
         tabs,
         groups,
         mruTabIds,
         thumbnailsByTabId,
-        memorySummary: computeMemorySummary(tabs)
+        memorySummary: computeMemorySummary(tabs, favoriteUrls)
       })
     },
 
@@ -538,7 +542,30 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
       await openChromeStartupSettings()
       showFeedback(
         'info',
-        'En «Al iniciar», elige «Abrir todo como estaba antes de cerrar» para restaurar siempre tus pestañas.'
+        'En «Al iniciar», elige «Abrir todo como estaba antes de cerrar» para conservar sesiones de correo y pestañas.'
+      )
+    },
+    openSiteDataSettings: async () => {
+      await openChromeSiteDataSettings()
+      showFeedback(
+        'info',
+        'Verifica que esté marcado «Permitir que los sitios guarden datos» (NO eliminar al cerrar las ventanas).'
+      )
+    },
+    setAutoRestoreSessionOnStartup: async (enabled) => {
+      const { persisted } = get()
+      await commitPersisted({
+        ...persisted,
+        settings: {
+          ...persisted.settings,
+          autoRestoreSessionOnStartup: enabled
+        }
+      })
+      showFeedback(
+        'info',
+        enabled
+          ? 'Restauración automática activada: si Chrome se cierra por error, tus pestañas se reabrirán solas.'
+          : 'Restauración automática desactivada (puedes restaurar manualmente desde Respaldo).'
       )
     },
     saveCurrentSessionBackupNow: async () => {
@@ -718,7 +745,8 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     },
 
     discardAllInactiveTabs: async () => {
-      const eligible = get().tabs.filter(isTabEligibleForDiscard)
+      const favoriteUrls = (get().persisted.favorites ?? []).map((f) => f.url)
+      const eligible = get().tabs.filter((tab) => isTabEligibleForDiscard(tab, favoriteUrls))
       let discardedCount = 0
       for (const tab of eligible) {
         const ok = await discardChromeTab(tab.id)

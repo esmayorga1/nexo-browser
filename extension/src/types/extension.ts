@@ -49,12 +49,14 @@ export interface ExtensionWorkspaceRecord {
 export interface ExtensionSettings {
   theme: ThemeMode
   autoSuspendMinutes: number
+  autoRestoreSessionOnStartup?: boolean
 }
 
 export interface ActiveSessionBackup {
   workspaceId: string
   workspaceName: string
   savedAt: number
+  activeTabUrl?: string | null
   pinnedTabs: SavedTabSnapshot[]
   tabs: SavedTabSnapshot[]
 }

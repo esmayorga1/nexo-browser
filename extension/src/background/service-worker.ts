@@ -1,18 +1,21 @@
 import { isAllowedRemoteUrl } from '@shared/url'
-import { buildActiveSessionBackup } from '../services/fullBackup'
+import { buildActiveSessionBackup, hasRecoverableSessionMismatch } from '../services/fullBackup'
 import { recordMruActivation, removeMruTab } from '../services/mruHistory'
 import { loadPersistedExtensionState, saveSessionBackupOnly } from '../services/storage'
-import { queryCurrentWindowState } from '../services/chromeTabsBridge'
+import {
+  queryBestNormalWindowState,
+  restoreSessionBackupTabs
+} from '../services/chromeTabsBridge'
+import { isSensitiveSessionUrl } from '../services/workspacesAndCollections'
 import { createProfileManagerService } from './profileManagerBridge'
-import type { PersistedNexoExtensionState } from '../types/extension'
 import type {
   LocalProfileManagerPrefs,
   OutgoingHostCommand
 } from '../services/profileManagerProtocol'
 
-const STORAGE_KEY = 'nexo_extension_state_v1'
 const MRU_STORAGE_KEY = 'nexo_mru_by_window_v1'
 const THUMBNAILS_SESSION_KEY = 'nexo_tab_thumbnails_v1'
+const STARTUP_RESTORE_SESSION_KEY = 'nexo_startup_restore_done_v1'
 const AUTO_SUSPEND_ALARM = 'nexo-auto-suspend-sweep'
 const CONTEXT_MENU_TOGGLE_ID = 'nexo-toggle-sidepanel'
 const SIDEPANEL_PORT_PREFIX = 'nexo-sidepanel:'
@@ -21,6 +24,7 @@ const MAX_STORED_THUMBNAILS = 24
 const openPanelsByWindow = new Map<number, chrome.runtime.Port>()
 let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
 let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
+let isRestoringStartupSession = false
 
 function broadcastToOpenPanels(message: unknown): void {
   for (const [winId, port] of openPanelsByWindow.entries()) {
@@ -97,8 +101,9 @@ async function removeTabThumbnail(tabId: number): Promise<void> {
 }
 
 async function captureActiveSessionBackup(): Promise<void> {
+  if (isRestoringStartupSession) return
   try {
-    const { tabs, groups } = await queryCurrentWindowState()
+    const { tabs, groups } = await queryBestNormalWindowState()
     if (tabs.length === 0) return
 
     const state = await loadPersistedExtensionState()
@@ -120,13 +125,57 @@ async function captureActiveSessionBackup(): Promise<void> {
 }
 
 function scheduleSessionBackup(): void {
+  if (isRestoringStartupSession) return
   if (sessionBackupTimer !== null) {
     clearTimeout(sessionBackupTimer)
   }
   sessionBackupTimer = setTimeout(() => {
     sessionBackupTimer = null
     void captureActiveSessionBackup()
-  }, 1500)
+  }, 1000)
+}
+
+/**
+ * Si Chrome se cerró por error y se vuelve a abrir vacío (solo "Nueva pestaña"),
+ * restaura automáticamente todas las pestañas fijadas, pestañas abiertas, colecciones
+ * y la última pestaña activa del respaldo. Se ejecuta como máximo 1 vez por arranque de Chrome.
+ */
+async function tryAutoRestoreSessionOnStartup(): Promise<void> {
+  if (isRestoringStartupSession) return
+  if (!chrome.storage?.session) return
+
+  try {
+    const marker = await chrome.storage.session.get<Record<string, unknown>>(
+      STARTUP_RESTORE_SESSION_KEY
+    )
+    if (marker[STARTUP_RESTORE_SESSION_KEY] === true) {
+      return
+    }
+    await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
+
+    const state = await loadPersistedExtensionState()
+    if (state.settings.autoRestoreSessionOnStartup === false || !state.lastSessionBackup) {
+      return
+    }
+
+    // Dar margen breve a Chrome para terminar de restaurar pestañas nativas si tenía "Al iniciar" activo
+    await new Promise((resolve) => setTimeout(resolve, 650))
+
+    const { windowId, tabs } = await queryBestNormalWindowState()
+    if (windowId === null) return
+    if (!hasRecoverableSessionMismatch(tabs, state.lastSessionBackup)) {
+      return
+    }
+
+    isRestoringStartupSession = true
+    try {
+      await restoreSessionBackupTabs(state.lastSessionBackup, tabs, windowId)
+    } finally {
+      isRestoringStartupSession = false
+    }
+  } catch {
+    isRestoringStartupSession = false
+  }
 }
 
 type MruMap = Record<string, number[]>
@@ -255,11 +304,20 @@ function ensureAutoSuspendAlarm(): void {
 
 async function runAutoSuspendSweep(): Promise<void> {
   try {
-    const raw = await chrome.storage.local.get<Record<string, PersistedNexoExtensionState>>(STORAGE_KEY)
-    const state = raw[STORAGE_KEY]
-    const thresholdMinutes = state?.settings?.autoSuspendMinutes ?? 0
+    const state = await loadPersistedExtensionState()
+    const thresholdMinutes = state.settings.autoSuspendMinutes ?? 0
     if (thresholdMinutes <= 0) {
       return
+    }
+
+    const favoriteOrigins = new Set<string>()
+    for (const fav of state.favorites ?? []) {
+      if (!isAllowedRemoteUrl(fav.url)) continue
+      try {
+        favoriteOrigins.add(new URL(fav.url).origin.toLowerCase())
+      } catch {
+        // Ignorar URLs inválidas
+      }
     }
 
     const thresholdMs = thresholdMinutes * 60_000
@@ -280,13 +338,16 @@ async function runAutoSuspendSweep(): Promise<void> {
       if (!isAllowedRemoteUrl(tabUrl)) {
         continue
       }
-      // Nunca suspender automáticamente reuniones en curso o videollamadas críticas
-      if (
-        /^https:\/\/(meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|[^/]*\.zoom\.us)\//i.test(
-          tabUrl
-        )
-      ) {
+      // Nunca suspender correo web, SSO/autenticación, videollamadas ni Favoritos 3×3
+      if (isSensitiveSessionUrl(tabUrl)) {
         continue
+      }
+      try {
+        if (favoriteOrigins.has(new URL(tabUrl).origin.toLowerCase())) {
+          continue
+        }
+      } catch {
+        // Continuar
       }
       const lastAccessed = tab.lastAccessed ?? now
       if (now - lastAccessed >= thresholdMs) {
@@ -364,10 +425,15 @@ chrome.runtime.onInstalled.addListener(() => {
   profileManager.initialize()
 })
 
+chrome.runtime.onStartup?.addListener(() => {
+  void tryAutoRestoreSessionOnStartup()
+})
+
 void configureSidePanelBehavior()
 ensureAutoSuspendAlarm()
 ensureContextMenu()
 profileManager.initialize()
+void tryAutoRestoreSessionOnStartup()
 
 chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
   const message = rawMessage as {
@@ -413,7 +479,15 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   void handleTabRemoved(removeInfo.windowId, tabId)
   void removeTabThumbnail(tabId)
-  scheduleSessionBackup()
+  if (removeInfo.isWindowClosing) {
+    // Jamás sobrescribir el respaldo mientras Chrome cierra la ventana y destruye pestañas una a una
+    if (sessionBackupTimer !== null) {
+      clearTimeout(sessionBackupTimer)
+      sessionBackupTimer = null
+    }
+  } else {
+    scheduleSessionBackup()
+  }
   profileManager.scheduleStateSync()
 })
 

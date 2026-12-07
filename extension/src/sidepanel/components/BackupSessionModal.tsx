@@ -32,6 +32,10 @@ export function BackupSessionModal(): JSX.Element | null {
   const exportFullBackupJson = useNexoExtensionStore((s) => s.exportFullBackupJson)
   const importFullBackupJson = useNexoExtensionStore((s) => s.importFullBackupJson)
   const openStartupSettings = useNexoExtensionStore((s) => s.openStartupSettings)
+  const openSiteDataSettings = useNexoExtensionStore((s) => s.openSiteDataSettings)
+  const setAutoRestoreSessionOnStartup = useNexoExtensionStore(
+    (s) => s.setAutoRestoreSessionOnStartup
+  )
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -116,6 +120,16 @@ export function BackupSessionModal(): JSX.Element | null {
               </p>
             )}
 
+            <label className="mt-2 flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[#e2e5ec] bg-white px-2 py-1.5 text-[11px] text-[#334155] dark:border-[#242936] dark:bg-[#161a24] dark:text-[#e2e8f0]">
+              <span>Restaurar pestañas automáticamente al abrir Chrome</span>
+              <input
+                type="checkbox"
+                checked={persisted.settings.autoRestoreSessionOnStartup !== false}
+                onChange={(e) => void setAutoRestoreSessionOnStartup(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#2563eb]"
+              />
+            </label>
+
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -181,25 +195,38 @@ export function BackupSessionModal(): JSX.Element | null {
             </div>
           </section>
 
-          {/* Bloque 3: Ajuste recomendado de Chrome al iniciar */}
+          {/* Bloque 3: Ajuste recomendado de Chrome para conservar sesiones de correo y portales */}
           <section className="rounded-xl border border-blue-500/20 bg-blue-50/70 p-2.5 dark:border-blue-400/20 dark:bg-blue-500/10">
             <div className="text-[11px] font-semibold text-blue-900 dark:text-blue-200">
-              Consejo para Chrome al reiniciar
+              Conservar sesiones de correo y portales al cerrar Chrome
             </div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-blue-800/90 dark:text-blue-300/90">
-              Activa «Abrir todo como estaba antes de cerrar» en Chrome para que tus pestañas y colecciones reaparezcan automáticamente sin siquiera pulsar Restaurar.
+              Nexo ya protege tu correo contra suspensiones y reabre tus pestañas si Chrome se cierra por error. Para que Chrome también conserve las cookies de sesión (evitando volver a iniciar sesión en tu correo), activa «Abrir todo como estaba antes de cerrar» y verifica que no borre datos al cerrar las ventanas:
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false)
-                void openStartupSettings()
-              }}
-              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-[#1d4ed8] shadow-2xs hover:bg-blue-50 dark:bg-[#191e29] dark:text-[#93c5fd] dark:hover:bg-[#242b3b]"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span>Abrir «Al iniciar» en Chrome</span>
-            </button>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  void openStartupSettings()
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-[#1d4ed8] shadow-2xs hover:bg-blue-50 dark:bg-[#191e29] dark:text-[#93c5fd] dark:hover:bg-[#242b3b]"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Abrir «Al iniciar»</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  void openSiteDataSettings()
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-[#1d4ed8] shadow-2xs hover:bg-blue-50 dark:bg-[#191e29] dark:text-[#93c5fd] dark:hover:bg-[#242b3b]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Datos de sitios / cookies</span>
+              </button>
+            </div>
           </section>
         </div>
       </div>

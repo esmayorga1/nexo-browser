@@ -13,6 +13,10 @@ declare namespace chrome {
       addListener(callback: () => void): void
     }
 
+    const onStartup: {
+      addListener(callback: () => void): void
+    }
+
     const onMessage: {
       addListener(
         callback: (
@@ -220,8 +224,12 @@ declare namespace chrome {
       removeListener(callback: (tab: Tab) => void): void
     }
     const onRemoved: {
-      addListener(callback: (tabId: number, removeInfo: { windowId: number }) => void): void
-      removeListener(callback: (tabId: number, removeInfo: { windowId: number }) => void): void
+      addListener(
+        callback: (tabId: number, removeInfo: { windowId: number; isWindowClosing: boolean }) => void
+      ): void
+      removeListener(
+        callback: (tabId: number, removeInfo: { windowId: number; isWindowClosing: boolean }) => void
+      ): void
     }
     const onUpdated: {
       addListener(callback: (tabId: number, changeInfo: Record<string, unknown>, tab: Tab) => void): void

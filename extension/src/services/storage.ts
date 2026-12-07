@@ -71,7 +71,8 @@ export async function loadPersistedExtensionState(): Promise<PersistedNexoExtens
         typeof candidate.settings?.autoSuspendMinutes === 'number' &&
         candidate.settings.autoSuspendMinutes >= 0
           ? candidate.settings.autoSuspendMinutes
-          : 30
+          : 0,
+      autoRestoreSessionOnStartup: candidate.settings?.autoRestoreSessionOnStartup !== false
     }
 
     const backupSource = dedicatedBackup !== undefined ? dedicatedBackup : candidate.lastSessionBackup

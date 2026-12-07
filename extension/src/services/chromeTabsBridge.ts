@@ -26,22 +26,8 @@ function normalizeGroupColor(raw: string | undefined): ChromeGroupColor {
   return 'blue'
 }
 
-export async function queryCurrentWindowState(): Promise<{
-  windowId: number | null
-  tabs: LiveChromeTab[]
-  groups: LiveChromeGroup[]
-}> {
-  if (typeof chrome === 'undefined' || !chrome.tabs) {
-    return { windowId: null, tabs: [], groups: [] }
-  }
-
-  const currentWindow = await chrome.windows.getCurrent()
-  const windowId = typeof currentWindow.id === 'number' ? currentWindow.id : null
-  const rawTabs = await chrome.tabs.query(windowId !== null ? { windowId } : { currentWindow: true })
-  const rawGroups =
-    chrome.tabGroups && windowId !== null ? await chrome.tabGroups.query({ windowId }) : []
-
-  const tabs: LiveChromeTab[] = rawTabs
+function mapRawTabs(rawTabs: readonly chrome.tabs.Tab[]): LiveChromeTab[] {
+  return rawTabs
     .filter((tab): tab is chrome.tabs.Tab & { id: number } => typeof tab.id === 'number')
     .sort((a, b) => a.index - b.index)
     .map((tab) => ({
@@ -58,16 +44,84 @@ export async function queryCurrentWindowState(): Promise<{
       groupId: typeof tab.groupId === 'number' ? tab.groupId : -1,
       lastAccessed: typeof tab.lastAccessed === 'number' ? tab.lastAccessed : Date.now()
     }))
+}
 
-  const groups: LiveChromeGroup[] = rawGroups.map((group) => ({
+function mapRawGroups(rawGroups: readonly chrome.tabGroups.TabGroup[]): LiveChromeGroup[] {
+  return rawGroups.map((group) => ({
     id: group.id,
     windowId: group.windowId,
     title: (group.title ?? '').trim(),
     color: normalizeGroupColor(group.color),
     collapsed: Boolean(group.collapsed)
   }))
+}
 
-  return { windowId, tabs, groups }
+export async function queryCurrentWindowState(): Promise<{
+  windowId: number | null
+  tabs: LiveChromeTab[]
+  groups: LiveChromeGroup[]
+}> {
+  if (typeof chrome === 'undefined' || !chrome.tabs) {
+    return { windowId: null, tabs: [], groups: [] }
+  }
+
+  const currentWindow = await chrome.windows.getCurrent()
+  const windowId = typeof currentWindow.id === 'number' ? currentWindow.id : null
+  const rawTabs = await chrome.tabs.query(windowId !== null ? { windowId } : { currentWindow: true })
+  const rawGroups =
+    chrome.tabGroups && windowId !== null ? await chrome.tabGroups.query({ windowId }) : []
+
+  return {
+    windowId,
+    tabs: mapRawTabs(rawTabs),
+    groups: mapRawGroups(rawGroups)
+  }
+}
+
+/**
+ * Consulta la ventana normal principal de Chrome de forma fiable desde un Service Worker MV3
+ * (donde chrome.windows.getCurrent() no siempre tiene ventana asociada).
+ */
+export async function queryBestNormalWindowState(): Promise<{
+  windowId: number | null
+  tabs: LiveChromeTab[]
+  groups: LiveChromeGroup[]
+}> {
+  if (typeof chrome === 'undefined' || !chrome.windows?.getAll || !chrome.tabs) {
+    return queryCurrentWindowState()
+  }
+
+  const normalWindows = await chrome.windows.getAll({
+    populate: true,
+    windowTypes: ['normal']
+  })
+  const validWindows = normalWindows.filter(
+    (win): win is chrome.windows.Window & { id: number } => typeof win.id === 'number'
+  )
+  if (validWindows.length === 0) {
+    return { windowId: null, tabs: [], groups: [] }
+  }
+
+  // Preferir ventana enfocada con pestañas web reales; si no, la ventana con más pestañas web
+  const countRemote = (win: chrome.windows.Window): number =>
+    (win.tabs ?? []).filter((t) => isAllowedRemoteUrl((t.url || t.pendingUrl || '').trim())).length
+
+  const sorted = [...validWindows].sort((a, b) => {
+    const remoteDiff = countRemote(b) - countRemote(a)
+    if (remoteDiff !== 0) return remoteDiff
+    if (a.focused !== b.focused) return a.focused ? -1 : 1
+    return (b.tabs?.length ?? 0) - (a.tabs?.length ?? 0)
+  })
+
+  const chosen = sorted[0]
+  const rawTabs = chosen.tabs ?? (await chrome.tabs.query({ windowId: chosen.id }))
+  const rawGroups = chrome.tabGroups ? await chrome.tabGroups.query({ windowId: chosen.id }) : []
+
+  return {
+    windowId: chosen.id,
+    tabs: mapRawTabs(rawTabs),
+    groups: mapRawGroups(rawGroups)
+  }
 }
 
 export async function activateChromeTab(tabId: number): Promise<void> {
@@ -87,10 +141,16 @@ export async function togglePinChromeTab(tabId: number, pinned: boolean): Promis
 export async function createChromeTab(
   url?: string,
   active = true,
-  pinned = false
+  pinned = false,
+  windowId?: number
 ): Promise<number | null> {
   const safeUrl = url && isAllowedRemoteUrl(url) ? url : undefined
-  const created = await chrome.tabs.create({ url: safeUrl, active, ...(pinned ? { pinned: true } : {}) })
+  const created = await chrome.tabs.create({
+    url: safeUrl,
+    active,
+    ...(pinned ? { pinned: true } : {}),
+    ...(typeof windowId === 'number' ? { windowId } : {})
+  })
   return typeof created.id === 'number' ? created.id : null
 }
 
@@ -109,6 +169,10 @@ export async function openChromeShortcutsSettings(): Promise<void> {
 
 export async function openChromeStartupSettings(): Promise<void> {
   await chrome.tabs.create({ url: 'chrome://settings/onStartup', active: true })
+}
+
+export async function openChromeSiteDataSettings(): Promise<void> {
+  await chrome.tabs.create({ url: 'chrome://settings/content/siteData', active: true })
 }
 
 export async function duplicateChromeTab(tabId: number): Promise<void> {
@@ -192,10 +256,14 @@ export async function discardChromeTab(tabId: number): Promise<boolean> {
 export async function createChromeGroup(
   tabIds: number[],
   title: string,
-  color: ChromeGroupColor
+  color: ChromeGroupColor,
+  windowId?: number
 ): Promise<number | null> {
   if (tabIds.length === 0) return null
-  const groupId = await chrome.tabs.group({ tabIds })
+  const groupId = await chrome.tabs.group({
+    tabIds,
+    ...(typeof windowId === 'number' ? { createProperties: { windowId } } : {})
+  })
   await chrome.tabGroups.update(groupId, {
     title: title.trim() || 'Colección',
     color,
@@ -225,14 +293,15 @@ export async function updateChromeGroup(
  */
 export async function openSavedTabsWithGroups(
   snapshots: readonly SavedTabSnapshot[],
-  fallbackGroup?: { name: string; color: ChromeGroupColor }
+  fallbackGroup?: { name: string; color: ChromeGroupColor },
+  targetWindowId?: number
 ): Promise<number[]> {
   const safeItems = snapshots.filter((item) => item.url === '' || isAllowedRemoteUrl(item.url))
   if (safeItems.length === 0) {
-    const blankId = await createChromeTab(undefined, true)
+    const blankId = await createChromeTab(undefined, true, false, targetWindowId)
     if (blankId !== null && fallbackGroup) {
       try {
-        await createChromeGroup([blankId], fallbackGroup.name, fallbackGroup.color)
+        await createChromeGroup([blankId], fallbackGroup.name, fallbackGroup.color, targetWindowId)
       } catch {
         // Ignorar si no se pudo agrupar
       }
@@ -245,7 +314,7 @@ export async function openSavedTabsWithGroups(
 
   for (let i = 0; i < safeItems.length; i++) {
     const item = safeItems[i]
-    const tabId = await createChromeTab(item.url || undefined, i === 0)
+    const tabId = await createChromeTab(item.url || undefined, i === 0, false, targetWindowId)
     if (tabId === null) continue
     createdIds.push(tabId)
 
@@ -265,7 +334,7 @@ export async function openSavedTabsWithGroups(
 
   for (const bucket of groupBuckets.values()) {
     try {
-      await createChromeGroup(bucket.tabIds, bucket.name, bucket.color)
+      await createChromeGroup(bucket.tabIds, bucket.name, bucket.color, targetWindowId)
     } catch {
       // Si el navegador no permite agrupar temporalmente, conservar las pestañas abiertas
     }
@@ -275,24 +344,41 @@ export async function openSavedTabsWithGroups(
 }
 
 /**
- * Restaura una sesión completa respaldada (fijadas + pestañas normales + colecciones/grupos nativos).
+ * Restaura una sesión completa respaldada (fijadas + pestañas normales + colecciones/grupos nativos)
+ * y vuelve a enfocar la última pestaña activa si estaba registrada.
  */
 export async function restoreSessionBackupTabs(
   backup: ActiveSessionBackup,
-  existingTabs: readonly LiveChromeTab[]
+  existingTabs: readonly LiveChromeTab[],
+  targetWindowId?: number
 ): Promise<number> {
   const existingEmptyTabs = existingTabs.filter((t) => !isAllowedRemoteUrl(t.url))
   const shouldCloseEmptyTabs =
     existingTabs.length > 0 && existingTabs.every((t) => !isAllowedRemoteUrl(t.url))
 
   let restoredCount = 0
+  let tabIdToActivate: number | null = null
+  const preferredActiveUrl = backup.activeTabUrl?.trim() || null
 
   // 1. Restaurar pestañas fijadas
   for (const pinned of backup.pinnedTabs) {
     if (!isAllowedRemoteUrl(pinned.url)) continue
     try {
-      await chrome.tabs.create({ url: pinned.url, pinned: true, active: false })
+      const created = await chrome.tabs.create({
+        url: pinned.url,
+        pinned: true,
+        active: false,
+        ...(typeof targetWindowId === 'number' ? { windowId: targetWindowId } : {})
+      })
       restoredCount += 1
+      if (
+        tabIdToActivate === null &&
+        preferredActiveUrl &&
+        pinned.url === preferredActiveUrl &&
+        typeof created.id === 'number'
+      ) {
+        tabIdToActivate = created.id
+      }
     } catch {
       // Ignorar URLs individuales si fallan
     }
@@ -300,11 +386,27 @@ export async function restoreSessionBackupTabs(
 
   // 2. Restaurar pestañas normales y agrupadas en colecciones
   if (backup.tabs.length > 0) {
-    const createdIds = await openSavedTabsWithGroups(backup.tabs)
+    const safeItems = backup.tabs.filter((item) => item.url === '' || isAllowedRemoteUrl(item.url))
+    const createdIds = await openSavedTabsWithGroups(safeItems, undefined, targetWindowId)
     restoredCount += createdIds.length
+    if (tabIdToActivate === null && preferredActiveUrl) {
+      const matchIndex = safeItems.findIndex((item) => item.url === preferredActiveUrl)
+      if (matchIndex >= 0 && typeof createdIds[matchIndex] === 'number') {
+        tabIdToActivate = createdIds[matchIndex]
+      }
+    }
   }
 
-  // 3. Si la ventana solo tenía "Nueva pestaña" vacía antes de restaurar, cerrarla para dejarla limpia
+  // 3. Re-enfocar exactamente la última pestaña activa antes del cierre
+  if (tabIdToActivate !== null) {
+    try {
+      await chrome.tabs.update(tabIdToActivate, { active: true })
+    } catch {
+      // Ignorar si ya fue cerrada
+    }
+  }
+
+  // 4. Si la ventana solo tenía "Nueva pestaña" vacía antes de restaurar, cerrarla para dejarla limpia
   if (shouldCloseEmptyTabs && restoredCount > 0) {
     await closeChromeTabs(existingEmptyTabs.map((t) => t.id))
   }
