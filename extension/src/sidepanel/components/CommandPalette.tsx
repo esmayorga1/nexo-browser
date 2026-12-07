@@ -4,6 +4,7 @@ import { filterPaletteItems, type PaletteSearchItem } from '@shared/commandPalet
 import { isAllowedRemoteUrl } from '@shared/url'
 import { CHROME_GROUP_COLOR_HEX } from '../../types/extension'
 import { useNexoExtensionStore } from '../../store/useNexoExtensionStore'
+import { useProfileManagerStore } from '../../store/useProfileManagerStore'
 
 interface ExecutablePaletteItem extends PaletteSearchItem {
   run: () => void | Promise<void>
@@ -31,6 +32,12 @@ export function CommandPalette(): JSX.Element | null {
   const saveCurrentSessionBackupNow = useNexoExtensionStore((s) => s.saveCurrentSessionBackupNow)
   const restoreLastSessionBackup = useNexoExtensionStore((s) => s.restoreLastSessionBackup)
   const openShortcutsSettings = useNexoExtensionStore((s) => s.openShortcutsSettings)
+  const pmSnapshot = useProfileManagerStore((s) => s.snapshot)
+  const switchToProfile = useProfileManagerStore((s) => s.switchToProfile)
+  const setProfileSettingsOpen = useProfileManagerStore((s) => s.setSettingsOpen)
+  const restoreAllProfileWindows = useProfileManagerStore((s) => s.restoreAllWindows)
+  const showAllWindowsTemporarily = useProfileManagerStore((s) => s.showAllWindowsTemporarily)
+  const setWindowMode = useProfileManagerStore((s) => s.setWindowMode)
 
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -250,6 +257,75 @@ export function CommandPalette(): JSX.Element | null {
       })
     }
 
+    // Perfiles de Chrome registrados en el Gestor unificado
+    for (const profile of pmSnapshot?.profiles ?? []) {
+      if (profile.status === 'disconnected') continue
+      items.push({
+        id: `profile:${profile.installationId}`,
+        category: 'workspace',
+        title: `Perfil: ${profile.name}`,
+        subtitle:
+          profile.status === 'active'
+            ? `Perfil activo (${profile.tabCount} pestañas)`
+            : `Cambiar manualmente a este perfil (${profile.tabCount} pestañas)`,
+        keywords: `perfil profile chrome ventana cambiar ${profile.name}`,
+        badge: profile.status === 'active' ? 'Activo' : 'Perfil',
+        accentColor: profile.color,
+        run: async () => {
+          await switchToProfile(profile.installationId)
+        }
+      })
+    }
+
+    items.push({
+      id: 'act:profile-settings',
+      category: 'action',
+      title: 'Configurar Gestor unificado de perfiles',
+      subtitle: 'Registrar perfiles, modos de ventanas, colores, orden y estado del host nativo',
+      keywords: 'perfiles profile gestor configurar nativo host alt p',
+      badge: 'Alt+P',
+      run: () => setProfileSettingsOpen(true)
+    })
+
+    items.push({
+      id: 'act:profile-restore-all',
+      category: 'action',
+      title: 'Restaurar todas las ventanas de perfiles (Recuperación)',
+      subtitle: 'Vuelve visibles todas las ventanas administradas de Chrome',
+      keywords: 'restaurar recuperar ventanas perfiles ocultas',
+      badge: 'Recuperar',
+      run: async () => {
+        await restoreAllProfileWindows()
+      }
+    })
+
+    items.push({
+      id: 'act:profile-show-all-temp',
+      category: 'action',
+      title: 'Mostrar temporalmente todas las ventanas de perfiles',
+      subtitle: 'Muestra todos los perfiles sin abandonar el modo unificado',
+      keywords: 'mostrar todas ventanas perfiles temporalmente',
+      badge: 'Perfiles',
+      run: async () => {
+        await showAllWindowsTemporarily()
+      }
+    })
+
+    items.push({
+      id: 'act:profile-toggle-mode',
+      category: 'action',
+      title:
+        pmSnapshot?.mode === 'unified'
+          ? 'Cambiar perfiles a Modo tradicional (múltiples ventanas)'
+          : 'Cambiar perfiles a Modo unificado (1 ventana visible)',
+      subtitle: 'Alterna entre ocultar perfiles inactivos o mantener múltiples ventanas',
+      keywords: 'modo unificado tradicional ventanas perfiles',
+      badge: 'Modo',
+      run: async () => {
+        await setWindowMode(pmSnapshot?.mode === 'unified' ? 'traditional' : 'unified')
+      }
+    })
+
     items.push({
       id: 'act:shortcuts',
       category: 'action',
@@ -289,7 +365,13 @@ export function CommandPalette(): JSX.Element | null {
     setCreateCollectionOpen,
     saveCurrentSessionBackupNow,
     restoreLastSessionBackup,
-    openShortcutsSettings
+    openShortcutsSettings,
+    pmSnapshot,
+    switchToProfile,
+    setProfileSettingsOpen,
+    restoreAllProfileWindows,
+    showAllWindowsTemporarily,
+    setWindowMode
   ])
 
   const filtered = useMemo(() => filterPaletteItems(allItems, query, 25), [allItems, query])

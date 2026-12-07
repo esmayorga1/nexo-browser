@@ -27,7 +27,8 @@
     "tabGroups",
     "storage",
     "alarms",
-    "contextMenus"
+    "contextMenus",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -56,6 +57,12 @@
         "default": "Alt+Shift+Q"
       },
       "description": "Abrir selector visual MRU de pestañas recientes en Nexo"
+    },
+    "restore-all-profile-windows": {
+      "description": "Restaurar todas las ventanas de perfiles administradas (Recuperación)"
+    },
+    "open-profile-settings": {
+      "description": "Abrir configuración del Gestor unificado de perfiles en Nexo"
     }
   }
 }

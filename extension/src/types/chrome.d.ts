@@ -1,5 +1,8 @@
 declare namespace chrome {
   namespace runtime {
+    const id: string
+    const lastError: { message?: string } | undefined
+
     interface MessageSender {
       tab?: tabs.Tab
       id?: string
@@ -42,6 +45,7 @@ declare namespace chrome {
     }
 
     function connect(connectInfo?: { name?: string }): Port
+    function connectNative(application: string): Port
 
     const onConnect: {
       addListener(callback: (port: Port) => void): void
@@ -105,13 +109,46 @@ declare namespace chrome {
   }
 
   namespace windows {
+    type WindowState = 'normal' | 'minimized' | 'maximized' | 'fullscreen' | 'locked-fullscreen'
+    type WindowType = 'normal' | 'popup' | 'panel' | 'app' | 'devtools'
+
     interface Window {
       id?: number
       focused: boolean
+      state?: WindowState
+      type?: WindowType
+      left?: number
+      top?: number
+      width?: number
+      height?: number
+      tabs?: tabs.Tab[]
     }
 
+    const WINDOW_ID_NONE: number
+
     function getCurrent(): Promise<Window>
+    function getAll(queryOptions?: {
+      populate?: boolean
+      windowTypes?: WindowType[]
+    }): Promise<Window[]>
     function update(windowId: number, updateInfo: { focused?: boolean }): Promise<Window>
+
+    const onCreated: {
+      addListener(callback: (window: Window) => void): void
+      removeListener(callback: (window: Window) => void): void
+    }
+    const onRemoved: {
+      addListener(callback: (windowId: number) => void): void
+      removeListener(callback: (windowId: number) => void): void
+    }
+    const onFocusChanged: {
+      addListener(callback: (windowId: number) => void): void
+      removeListener(callback: (windowId: number) => void): void
+    }
+    const onBoundsChanged: {
+      addListener(callback: (window: Window) => void): void
+      removeListener(callback: (window: Window) => void): void
+    }
   }
 
   namespace tabs {

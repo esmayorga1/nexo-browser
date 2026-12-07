@@ -3,7 +3,12 @@ import { buildActiveSessionBackup } from '../services/fullBackup'
 import { recordMruActivation, removeMruTab } from '../services/mruHistory'
 import { loadPersistedExtensionState, saveSessionBackupOnly } from '../services/storage'
 import { queryCurrentWindowState } from '../services/chromeTabsBridge'
+import { createProfileManagerService } from './profileManagerBridge'
 import type { PersistedNexoExtensionState } from '../types/extension'
+import type {
+  LocalProfileManagerPrefs,
+  OutgoingHostCommand
+} from '../services/profileManagerProtocol'
 
 const STORAGE_KEY = 'nexo_extension_state_v1'
 const MRU_STORAGE_KEY = 'nexo_mru_by_window_v1'
@@ -16,6 +21,18 @@ const MAX_STORED_THUMBNAILS = 24
 const openPanelsByWindow = new Map<number, chrome.runtime.Port>()
 let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
 let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
+
+function broadcastToOpenPanels(message: unknown): void {
+  for (const [winId, port] of openPanelsByWindow.entries()) {
+    try {
+      port.postMessage(message)
+    } catch {
+      openPanelsByWindow.delete(winId)
+    }
+  }
+}
+
+const profileManager = createProfileManagerService(broadcastToOpenPanels)
 
 async function captureActiveTabThumbnail(windowId: number, tabId: number): Promise<void> {
   if (!chrome.storage?.session || !chrome.tabs?.captureVisibleTab) return
@@ -263,6 +280,14 @@ async function runAutoSuspendSweep(): Promise<void> {
       if (!isAllowedRemoteUrl(tabUrl)) {
         continue
       }
+      // Nunca suspender automáticamente reuniones en curso o videollamadas críticas
+      if (
+        /^https:\/\/(meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|[^/]*\.zoom\.us)\//i.test(
+          tabUrl
+        )
+      ) {
+        continue
+      }
       const lastAccessed = tab.lastAccessed ?? now
       if (now - lastAccessed >= thresholdMs) {
         try {
@@ -336,26 +361,65 @@ chrome.runtime.onInstalled.addListener(() => {
   void configureSidePanelBehavior()
   ensureAutoSuspendAlarm()
   ensureContextMenu()
+  profileManager.initialize()
 })
 
 void configureSidePanelBehavior()
 ensureAutoSuspendAlarm()
 ensureContextMenu()
+profileManager.initialize()
+
+chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+  const message = rawMessage as {
+    type?: string
+    command?: Omit<OutgoingHostCommand, 'installationId' | 'extensionId'>
+    patch?: Partial<Pick<LocalProfileManagerPrefs, 'showTabCounters' | 'showCompactBarWhenUnregistered'>>
+  } | null
+
+  if (!message || typeof message.type !== 'string') {
+    return
+  }
+
+  if (message.type === 'NEXO_PM_GET_STATE') {
+    void profileManager.getRuntimeState().then((state) => sendResponse({ ok: true, state }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_RECONNECT') {
+    void profileManager.reconnect().then((state) => sendResponse({ ok: true, state }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_UPDATE_LOCAL_PREFS' && message.patch) {
+    void profileManager
+      .updateLocalPrefs(message.patch)
+      .then((localPrefs) => sendResponse({ ok: true, localPrefs }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_COMMAND' && message.command) {
+    void profileManager.sendCommand(message.command).then((result) => sendResponse({ ok: true, result }))
+    return true
+  }
+})
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
   void handleTabActivated(activeInfo.windowId, activeInfo.tabId)
   scheduleThumbnailCapture(activeInfo.windowId, activeInfo.tabId, 280)
   scheduleSessionBackup()
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   void handleTabRemoved(removeInfo.windowId, tabId)
   void removeTabThumbnail(tabId)
   scheduleSessionBackup()
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onCreated.addListener(() => {
   scheduleSessionBackup()
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -390,6 +454,16 @@ chrome.commands.onCommand.addListener((command, tab) => {
 
   if (command === 'open-mru-switcher') {
     void openPanelAndNotify('NEXO_OPEN_MRU_SWITCHER', tab?.windowId)
+    return
+  }
+
+  if (command === 'restore-all-profile-windows') {
+    void profileManager.sendCommand({ type: 'restore_all_windows' })
+    return
+  }
+
+  if (command === 'open-profile-settings') {
+    void openPanelAndNotify('NEXO_OPEN_PROFILE_SETTINGS', tab?.windowId)
   }
 })
 

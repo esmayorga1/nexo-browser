@@ -8,13 +8,17 @@ import {
   MoreHorizontal,
   PanelLeft,
   PanelLeftClose,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sun,
+  Users,
   Wrench,
   X
 } from 'lucide-react'
 import { useNexoExtensionStore } from '../store/useNexoExtensionStore'
+import { useProfileManagerStore } from '../store/useProfileManagerStore'
+import type { ProfileManagerRuntimeState } from '../services/profileManagerProtocol'
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher'
 import { FavoritesGrid } from './components/FavoritesGrid'
 import { TabsView } from './components/TabsView'
@@ -23,6 +27,8 @@ import { MemorySaverBar } from './components/MemorySaverBar'
 import { CommandPalette } from './components/CommandPalette'
 import { MruTabSwitcherModal } from './components/MruTabSwitcherModal'
 import { BackupSessionModal } from './components/BackupSessionModal'
+import { ProfileSelectorBar } from './components/ProfileSelectorBar'
+import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 
 export function App(): JSX.Element {
   const initialize = useNexoExtensionStore((s) => s.initialize)
@@ -43,12 +49,21 @@ export function App(): JSX.Element {
   const feedbackMessage = useNexoExtensionStore((s) => s.feedbackMessage)
   const clearFeedback = useNexoExtensionStore((s) => s.clearFeedback)
   const toolCount = useNexoExtensionStore((s) => s.persisted.tools.items.length)
+  const initializeProfileManager = useProfileManagerStore((s) => s.initialize)
+  const setProfileSettingsOpen = useProfileManagerStore((s) => s.setSettingsOpen)
+  const restoreAllProfileWindows = useProfileManagerStore((s) => s.restoreAllWindows)
+  const pmFeedback = useProfileManagerStore((s) => s.feedback)
+  const clearPmFeedback = useProfileManagerStore((s) => s.clearFeedback)
 
   const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
     return initialize()
   }, [initialize])
+
+  useEffect(() => {
+    return initializeProfileManager()
+  }, [initializeProfileManager])
 
   // Mantener canal ligero con el Service Worker para poder ocultar/mostrar el panel en 1 clic o atajo
   useEffect(() => {
@@ -65,9 +80,11 @@ export function App(): JSX.Element {
         const port = chrome.runtime.connect({ name: `nexo-sidepanel:${currentWin.id}` })
         activePort = port
         port.onMessage.addListener((message) => {
-          const payload = message as { type?: string } | null
+          const payload = message as { type?: string; state?: ProfileManagerRuntimeState } | null
           if (payload?.type === 'NEXO_CLOSE_PANEL') {
             window.close()
+          } else if (payload?.type === 'NEXO_PM_STATE' && payload.state) {
+            useProfileManagerStore.getState().applyRuntimeState(payload.state)
           }
         })
       } catch {
@@ -120,6 +137,11 @@ export function App(): JSX.Element {
           void newTab()
           return
         }
+        if (key === 'p') {
+          event.preventDefault()
+          setProfileSettingsOpen(true)
+          return
+        }
       }
       if ((event.ctrlKey || event.metaKey) && key === 'k') {
         event.preventDefault()
@@ -158,7 +180,8 @@ export function App(): JSX.Element {
     setMruSwitcherOpen,
     newTab,
     closeTab,
-    tabs
+    tabs,
+    setProfileSettingsOpen
   ])
 
   // Auto-ocultar avisos breves tras 3.5 segundos
@@ -167,6 +190,12 @@ export function App(): JSX.Element {
     const timer = setTimeout(() => clearFeedback(), 3500)
     return () => clearTimeout(timer)
   }, [feedbackMessage, clearFeedback])
+
+  useEffect(() => {
+    if (!pmFeedback) return
+    const timer = setTimeout(() => clearPmFeedback(), 4000)
+    return () => clearTimeout(timer)
+  }, [pmFeedback, clearPmFeedback])
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#f5f6f8] text-[#111827] dark:bg-[#111318] dark:text-[#f3f4f6]">
@@ -324,6 +353,35 @@ export function App(): JSX.Element {
               <span>Respaldo y sesión (.json)</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                setProfileSettingsOpen(true)
+              }}
+              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[#334155] hover:bg-[#f1f5f9] dark:text-[#e2e8f0] dark:hover:bg-[#242b3b]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Users className="h-3.5 w-3.5 text-[#2563eb] dark:text-[#60a5fa]" />
+                <span>Gestor de perfiles</span>
+              </span>
+              <kbd className="rounded bg-black/5 px-1 text-[10px] text-[#64748b] dark:bg-white/10 dark:text-[#94a3b8]">
+                Alt+P
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                void restoreAllProfileWindows()
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[#334155] hover:bg-[#f1f5f9] dark:text-[#e2e8f0] dark:hover:bg-[#242b3b]"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Restaurar ventanas de perfiles</span>
+            </button>
+
             <div className="my-1 border-t border-[#e2e5ec] dark:border-[#2a303d]" />
 
             <button
@@ -370,19 +428,24 @@ export function App(): JSX.Element {
       </header>
 
       {/* Aviso breve de estado / error */}
-      {feedbackMessage && (
+      {(feedbackMessage || pmFeedback) && (
         <div
           role="status"
           className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium ${
-            feedbackMessage.kind === 'error'
+            (feedbackMessage ?? pmFeedback)!.kind === 'error'
               ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
               : 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
           }`}
         >
-          <span className="min-w-0 flex-1 leading-snug">{feedbackMessage.text}</span>
+          <span className="min-w-0 flex-1 leading-snug">
+            {(feedbackMessage ?? pmFeedback)!.text}
+          </span>
           <button
             type="button"
-            onClick={clearFeedback}
+            onClick={() => {
+              if (feedbackMessage) clearFeedback()
+              else clearPmFeedback()
+            }}
             className="rounded p-0.5 hover:bg-black/10"
             aria-label="Cerrar aviso"
           >
@@ -403,6 +466,9 @@ export function App(): JSX.Element {
 
           {activeSection === 'tabs' ? <TabsView /> : <ToolsView />}
 
+          {/* Selector compacto de perfiles de Chrome */}
+          <ProfileSelectorBar />
+
           {/* Barra inferior compacta de Espacios / flujos de trabajo (estilo Arc) */}
           <WorkspaceSwitcher />
         </>
@@ -419,6 +485,9 @@ export function App(): JSX.Element {
 
       {/* Modal de respaldo completo y recuperación de sesión */}
       <BackupSessionModal />
+
+      {/* Modal de configuración del Gestor unificado de perfiles */}
+      <ProfileSettingsModal />
     </div>
   )
 }
