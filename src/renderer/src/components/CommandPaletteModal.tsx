@@ -64,6 +64,8 @@ export function CommandPaletteModal(): JSX.Element {
   const openHubModal = useBrowserStore((state) => state.openHubModal)
   const openExtensionsModal = useBrowserStore((state) => state.openExtensionsModal)
   const openSaveToolModal = useBrowserStore((state) => state.openSaveToolModal)
+  const setCreateCollectionOpen = useBrowserStore((state) => state.setCreateCollectionOpen)
+  const toggleSidebar = useBrowserStore((state) => state.toggleSidebar)
   const toggleActiveTabDevTools = useBrowserStore((state) => state.toggleActiveTabDevTools)
   const clearBrowsingData = useBrowserStore((state) => state.clearBrowsingData)
 
@@ -182,6 +184,20 @@ export function CommandPaletteModal(): JSX.Element {
         }
       },
       {
+        id: 'action:new-collection',
+        category: 'action',
+        title: 'Crear nueva colección',
+        subtitle: 'Organiza pestañas en una colección con nombre y color',
+        keywords: 'nueva coleccion crear grupo carpeta alt g',
+        shortcut: 'Alt+G',
+        run: async () => {
+          if (!snapshot.isSidebarOpen) {
+            await toggleSidebar()
+          }
+          setCreateCollectionOpen(true)
+        }
+      },
+      {
         id: 'action:reopen-tab',
         category: 'action',
         title: 'Reabrir última pestaña cerrada',
@@ -196,7 +212,8 @@ export function CommandPaletteModal(): JSX.Element {
         category: 'action',
         title: 'Abrir biblioteca de Herramientas',
         subtitle: `${snapshot.tools.items.length} ${snapshot.tools.items.length === 1 ? 'herramienta guardada' : 'herramientas guardadas'}`,
-        keywords: 'herramientas biblioteca tools categorias ia mapas mentales',
+        keywords: 'herramientas biblioteca tools categorias ia mapas mentales alt h',
+        shortcut: 'Alt+H',
         run: async () => {
           await openHubModal('tools')
         }
@@ -357,6 +374,8 @@ export function CommandPaletteModal(): JSX.Element {
     reopenClosedTab,
     updateGroup,
     switchWorkspace,
+    setCreateCollectionOpen,
+    toggleSidebar,
     toggleSidePanel,
     suspendInactiveTabs,
     toggleTheme,

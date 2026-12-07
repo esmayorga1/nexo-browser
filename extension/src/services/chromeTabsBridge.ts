@@ -84,10 +84,19 @@ export async function togglePinChromeTab(tabId: number, pinned: boolean): Promis
   await chrome.tabs.update(tabId, { pinned })
 }
 
-export async function createChromeTab(url?: string, active = true): Promise<number | null> {
+export async function createChromeTab(
+  url?: string,
+  active = true,
+  pinned = false
+): Promise<number | null> {
   const safeUrl = url && isAllowedRemoteUrl(url) ? url : undefined
-  const created = await chrome.tabs.create({ url: safeUrl, active })
+  const created = await chrome.tabs.create({ url: safeUrl, active, ...(pinned ? { pinned: true } : {}) })
   return typeof created.id === 'number' ? created.id : null
+}
+
+export async function navigateAndPinChromeTab(tabId: number, url: string): Promise<void> {
+  if (!isAllowedRemoteUrl(url)) return
+  await chrome.tabs.update(tabId, { url, active: true, pinned: true })
 }
 
 export async function openChromeAppearanceSettings(): Promise<void> {

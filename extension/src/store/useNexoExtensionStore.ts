@@ -1,8 +1,20 @@
 import { create } from 'zustand'
+import { DEFAULT_WORKSPACE_ID } from '@shared/constants'
+import {
+  doesTabUrlMatchFavorite,
+  extractFavoriteDisplayHost,
+  filterFavoritesForWorkspace,
+  MAX_FAVORITE_SHORTCUTS,
+  normalizeFavoriteUrl,
+  reorderFavoriteList,
+  resolveFavoriteFavicon
+} from '@shared/favorites'
+import { isAllowedRemoteUrl } from '@shared/url'
 import type {
   ChromeGroupColor,
   ExtensionMemorySummary,
   ExtensionPanelSection,
+  FavoriteShortcut,
   HiddenCollectionRecord,
   LiveChromeGroup,
   LiveChromeTab,
@@ -19,6 +31,7 @@ import {
   discardChromeTab,
   duplicateChromeTab,
   moveChromeTab,
+  navigateAndPinChromeTab,
   openChromeAppearanceSettings,
   openChromeShortcutsSettings,
   openChromeStartupSettings,
@@ -55,6 +68,7 @@ import {
 } from '../services/toolsLibrary'
 import {
   buildHiddenCollectionFromGroup,
+  buildPinnedSnapshotsFromTabs,
   buildSnapshotsFromTabs,
   computeChromeMoveIndex,
   computeMemorySummary,
@@ -73,21 +87,26 @@ interface NexoExtensionStore {
   groups: LiveChromeGroup[]
   mruTabIds: number[]
   thumbnailsByTabId: Record<number, string>
+  favoriteTabIdByFavId: Record<string, number>
   mruStepTick: number
   memorySummary: ExtensionMemorySummary
   activeSection: ExtensionPanelSection
   isCommandPaletteOpen: boolean
   isMruSwitcherOpen: boolean
   isBackupModalOpen: boolean
+  isCreateCollectionOpen: boolean
   isSessionBannerDismissed: boolean
+  draggingTabId: number | null
   feedbackMessage: { kind: 'info' | 'error'; text: string } | null
 
   initialize: () => () => void
+  setDraggingTabId: (tabId: number | null) => void
   refreshLiveTabs: () => Promise<void>
   setActiveSection: (section: ExtensionPanelSection) => void
   setCommandPaletteOpen: (open: boolean) => void
   setMruSwitcherOpen: (open: boolean) => void
   setBackupModalOpen: (open: boolean) => void
+  setCreateCollectionOpen: (open: boolean) => void
   dismissSessionBanner: () => void
   quickSwitchPreviousTab: () => Promise<void>
   openShortcutsSettings: () => Promise<void>
@@ -140,6 +159,25 @@ interface NexoExtensionStore {
   switchWorkspace: (targetWorkspaceId: string) => Promise<void>
   deleteWorkspace: (workspaceId: string) => Promise<boolean>
 
+  // Favoritos 3×3 (estilo Arc)
+  addFavorite: (input: { title: string; url: string; favicon?: string | null }) => Promise<boolean>
+  updateFavorite: (input: {
+    favoriteId: string
+    title?: string
+    url?: string
+  }) => Promise<boolean>
+  removeFavorite: (favoriteId: string) => Promise<void>
+  reorderFavorite: (
+    draggedFavoriteId: string,
+    targetFavoriteId: string,
+    position: 'before' | 'after'
+  ) => Promise<void>
+  pinTabToFavorites: (
+    tabId: number,
+    insertRelativeTo?: { targetFavId: string; position: 'before' | 'after' }
+  ) => Promise<boolean>
+  openFavorite: (favoriteId: string, forceNewTab?: boolean) => Promise<void>
+
   // Biblioteca de Herramientas
   addToolCategory: (name: string, color?: string) => Promise<boolean>
   deleteToolCategory: (categoryId: string) => Promise<boolean>
@@ -172,6 +210,46 @@ interface NexoExtensionStore {
   importToolsJson: (rawJson: string) => Promise<boolean>
 }
 
+const FAV_TAB_LINKS_SESSION_KEY = 'nexo_fav_tab_links_v1'
+
+function isReusableEmptyNewTabUrl(rawUrl: string): boolean {
+  const lower = rawUrl.trim().toLowerCase()
+  return (
+    lower === '' ||
+    lower === 'about:blank' ||
+    lower.startsWith('chrome://newtab') ||
+    lower.startsWith('edge://newtab') ||
+    lower.startsWith('brave://newtab')
+  )
+}
+
+async function loadFavoriteTabLinks(): Promise<Record<string, number>> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.session) return {}
+  try {
+    const raw = await chrome.storage.session.get<Record<string, unknown>>(FAV_TAB_LINKS_SESSION_KEY)
+    const map = raw[FAV_TAB_LINKS_SESSION_KEY]
+    if (!map || typeof map !== 'object') return {}
+    const parsed: Record<string, number> = {}
+    for (const [favId, tabId] of Object.entries(map as Record<string, unknown>)) {
+      if (typeof tabId === 'number' && Number.isInteger(tabId)) {
+        parsed[favId] = tabId
+      }
+    }
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+async function saveFavoriteTabLinks(links: Record<string, number>): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.session) return
+  try {
+    await chrome.storage.session.set({ [FAV_TAB_LINKS_SESSION_KEY]: links })
+  } catch {
+    // Ignorar errores transitorios de storage.session
+  }
+}
+
 function applyThemeToDocument(theme: ThemeMode): void {
   if (typeof document === 'undefined') return
   document.documentElement.classList.toggle('dark', theme === 'dark')
@@ -188,6 +266,11 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     set({ feedbackMessage: { kind, text } })
   }
 
+  const setFavoriteTabLinks = async (nextLinks: Record<string, number>): Promise<void> => {
+    set({ favoriteTabIdByFavId: nextLinks })
+    await saveFavoriteTabLinks(nextLinks)
+  }
+
   return {
     isReady: false,
     persisted: createDefaultPersistedState(0),
@@ -196,6 +279,7 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     groups: [],
     mruTabIds: [],
     thumbnailsByTabId: {},
+    favoriteTabIdByFavId: {},
     mruStepTick: 0,
     memorySummary: {
       totalTabs: 0,
@@ -207,8 +291,13 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     isCommandPaletteOpen: false,
     isMruSwitcherOpen: false,
     isBackupModalOpen: false,
+    isCreateCollectionOpen: false,
     isSessionBannerDismissed: false,
+    draggingTabId: null,
     feedbackMessage: null,
+
+    setDraggingTabId: (tabId) => set({ draggingTabId: tabId }),
+    setCreateCollectionOpen: (open) => set({ isCreateCollectionOpen: open }),
 
     initialize: () => {
       let disposed = false
@@ -228,10 +317,13 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
       }
 
       void (async () => {
-        const persisted = await loadPersistedExtensionState()
+        const [persisted, savedLinks] = await Promise.all([
+          loadPersistedExtensionState(),
+          loadFavoriteTabLinks()
+        ])
         if (disposed) return
         applyThemeToDocument(persisted.settings.theme)
-        set({ persisted })
+        set({ persisted, favoriteTabIdByFavId: savedLinks })
         await get().refreshLiveTabs()
         if (!disposed) {
           set({ isReady: true })
@@ -275,7 +367,21 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
           return
         }
         if (areaName !== 'local') return
-        if ('nexo_extension_state_v1' in changes) {
+        if ('nexo_session_backup_v1' in changes && !('nexo_extension_state_v1' in changes) && !('nexo_favorites_v1' in changes)) {
+          const nextBackup = changes['nexo_session_backup_v1']?.newValue as
+            | PersistedNexoExtensionState['lastSessionBackup']
+            | undefined
+          if (!disposed && nextBackup !== undefined) {
+            set((state) => ({
+              persisted: {
+                ...state.persisted,
+                lastSessionBackup: nextBackup
+              }
+            }))
+          }
+          return
+        }
+        if ('nexo_extension_state_v1' in changes || 'nexo_favorites_v1' in changes) {
           void loadPersistedExtensionState().then((updated) => {
             if (!disposed) {
               applyThemeToDocument(updated.settings.theme)
@@ -519,6 +625,23 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     },
 
     closeTab: async (tabId) => {
+      // Proteger la ventana de Chrome: nunca cerrar el navegador al cerrar la última pestaña
+      const { tabs: liveTabs } = await queryCurrentWindowState()
+      const target = liveTabs.find((t) => t.id === tabId)
+      if (!target) {
+        await get().refreshLiveTabs()
+        return
+      }
+
+      if (liveTabs.length <= 1) {
+        if (isReusableEmptyNewTabUrl(target.url)) {
+          // Ya es la única pestaña y está vacía: mantener abierto el navegador y los Favoritos 3×3
+          return
+        }
+        // Abrir primero una Nueva pestaña antes de cerrar la actual para que Chrome no se cierre
+        await createChromeTab(undefined, true)
+      }
+
       await closeChromeTabs(tabId)
       await get().refreshLiveTabs()
     },
@@ -814,28 +937,75 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
     },
 
     switchWorkspace: async (targetWorkspaceId) => {
-      const { persisted, tabs, groups } = get()
+      const { persisted, tabs, groups, favoriteTabIdByFavId } = get()
       if (persisted.activeWorkspaceId === targetWorkspaceId) return
       const targetWorkspace = persisted.workspaces.find((ws) => ws.id === targetWorkspaceId)
       if (!targetWorkspace) return
 
-      // Guardar pestañas no fijadas del espacio actual antes de cambiar
-      const outgoingSnapshots = buildSnapshotsFromTabs(tabs, groups)
-      const outgoingTabIds = tabs.filter((t) => !t.pinned).map((t) => t.id)
+      // Mapa inverso tabId -> favId para recordar a qué ficha 3×3 pertenecía cada pestaña fijada
+      const favIdByTabId = new Map<number, string>()
+      for (const [favId, linkedTabId] of Object.entries(favoriteTabIdByFavId)) {
+        favIdByTabId.set(linkedTabId, favId)
+      }
 
-      // Abrir pestañas del espacio destino primero para nunca cerrar la ventana de Chrome
-      await openSavedTabsWithGroups(targetWorkspace.savedTabs)
+      // Guardar TODAS las pestañas del espacio saliente (fijadas/Favoritos + normales + colecciones)
+      const outgoingPinnedSnapshots = buildPinnedSnapshotsFromTabs(tabs).map((snap) => {
+        const matching = tabs.find((t) => t.pinned && t.url === snap.url)
+        const linkedFavId = matching ? (favIdByTabId.get(matching.id) ?? null) : null
+        return linkedFavId ? { ...snap, favoriteId: linkedFavId } : snap
+      })
+      const outgoingSnapshots = buildSnapshotsFromTabs(tabs, groups)
+      const outgoingTabIds = tabs.map((t) => t.id)
+
+      // Abrir primero las pestañas del espacio destino para nunca cerrar la ventana de Chrome
+      const targetPinned = targetWorkspace.savedPinnedTabs ?? []
+      const nextLinks: Record<string, number> = { ...favoriteTabIdByFavId }
+      // Quitar enlaces de pestañas que vamos a cerrar del espacio saliente
+      for (const outId of outgoingTabIds) {
+        const linkedFav = favIdByTabId.get(outId)
+        if (linkedFav) delete nextLinks[linkedFav]
+      }
+
+      let openedCount = 0
+      for (let i = 0; i < targetPinned.length; i += 1) {
+        const snap = targetPinned[i]
+        if (isAllowedRemoteUrl(snap.url)) {
+          const id = await createChromeTab(snap.url, i === 0 && targetWorkspace.savedTabs.length === 0, true)
+          if (id !== null) {
+            openedCount += 1
+            if (snap.favoriteId) {
+              nextLinks[snap.favoriteId] = id
+            }
+          }
+        }
+      }
+
+      if (targetWorkspace.savedTabs.length > 0) {
+        await openSavedTabsWithGroups(targetWorkspace.savedTabs)
+        openedCount += targetWorkspace.savedTabs.length
+      } else if (openedCount === 0) {
+        await createChromeTab(undefined, true)
+      }
 
       const updatedWorkspaces = persisted.workspaces.map((ws) => {
         if (ws.id === persisted.activeWorkspaceId) {
-          return { ...ws, savedTabs: outgoingSnapshots }
+          return {
+            ...ws,
+            savedTabs: outgoingSnapshots,
+            savedPinnedTabs: outgoingPinnedSnapshots
+          }
         }
         if (ws.id === targetWorkspaceId) {
-          return { ...ws, savedTabs: [] }
+          return {
+            ...ws,
+            savedTabs: [],
+            savedPinnedTabs: []
+          }
         }
         return ws
       })
 
+      await setFavoriteTabLinks(nextLinks)
       await commitPersisted({
         ...persisted,
         activeWorkspaceId: targetWorkspaceId,
@@ -846,7 +1016,7 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
         await closeChromeTabs(outgoingTabIds)
       }
       await get().refreshLiveTabs()
-      showFeedback('info', `Espacio cambiado a «${targetWorkspace.name}».`)
+      showFeedback('info', `Flujo cambiado a «${targetWorkspace.name}».`)
     },
 
     deleteWorkspace: async (workspaceId) => {
@@ -859,6 +1029,286 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
       await commitPersisted(result.state)
       showFeedback('info', 'Espacio de trabajo eliminado.')
       return true
+    },
+
+    addFavorite: async (input) => {
+      const { persisted } = get()
+      const activeWsId = persisted.activeWorkspaceId
+      const current = persisted.favorites ?? []
+      const wsFavorites = filterFavoritesForWorkspace(current, activeWsId)
+      if (wsFavorites.length >= MAX_FAVORITE_SHORTCUTS) {
+        showFeedback(
+          'error',
+          `Has alcanzado el límite máximo de ${MAX_FAVORITE_SHORTCUTS} favoritos en este espacio.`
+        )
+        return false
+      }
+      const normalizedUrl = normalizeFavoriteUrl(input.url)
+      if (!normalizedUrl) {
+        showFeedback('error', 'Solo se permiten direcciones válidas http:// o https://.')
+        return false
+      }
+      const cleanTitle = input.title.trim().slice(0, 60)
+      if (!cleanTitle) {
+        showFeedback('error', 'Escribe un nombre para el favorito.')
+        return false
+      }
+      if (wsFavorites.some((fav) => fav.url.toLowerCase() === normalizedUrl.toLowerCase())) {
+        showFeedback('error', 'Esta página ya está fijada en los Favoritos de este espacio.')
+        return false
+      }
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().slice(0, 8)
+          : Math.random().toString(36).slice(2, 10)
+      const favorite: FavoriteShortcut = {
+        id: `fav-${rand}`,
+        title: cleanTitle,
+        url: normalizedUrl,
+        favicon: resolveFavoriteFavicon(normalizedUrl, input.favicon),
+        workspaceId: activeWsId
+      }
+      await commitPersisted({
+        ...persisted,
+        favorites: [...current, favorite]
+      })
+      showFeedback('info', `«${favorite.title}» fijado en Favoritos.`)
+      return true
+    },
+
+    updateFavorite: async (input) => {
+      const { persisted } = get()
+      const current = persisted.favorites ?? []
+      const idx = current.findIndex((fav) => fav.id === input.favoriteId)
+      if (idx === -1) return false
+
+      const existing = current[idx]
+      const existingWsId = existing.workspaceId ?? DEFAULT_WORKSPACE_ID
+      const nextTitle =
+        input.title !== undefined ? input.title.trim().slice(0, 60) : existing.title
+      if (!nextTitle) {
+        showFeedback('error', 'El nombre del favorito no puede estar vacío.')
+        return false
+      }
+      let nextUrl = existing.url
+      let nextFavicon = existing.favicon
+      if (input.url !== undefined) {
+        const normalized = normalizeFavoriteUrl(input.url)
+        if (!normalized) {
+          showFeedback('error', 'Solo se permiten direcciones válidas http:// o https://.')
+          return false
+        }
+        if (
+          current.some(
+            (fav) =>
+              fav.id !== existing.id &&
+              (fav.workspaceId ?? DEFAULT_WORKSPACE_ID) === existingWsId &&
+              fav.url.toLowerCase() === normalized.toLowerCase()
+          )
+        ) {
+          showFeedback('error', 'Ya existe otro favorito con esa dirección en este espacio.')
+          return false
+        }
+        nextUrl = normalized
+        if (nextUrl !== existing.url) {
+          nextFavicon = resolveFavoriteFavicon(nextUrl, null)
+        }
+      }
+
+      const nextList = [...current]
+      nextList[idx] = {
+        ...existing,
+        title: nextTitle,
+        url: nextUrl,
+        favicon: nextFavicon,
+        workspaceId: existingWsId
+      }
+      await commitPersisted({
+        ...persisted,
+        favorites: nextList
+      })
+      showFeedback('info', 'Favorito actualizado.')
+      return true
+    },
+
+    removeFavorite: async (favoriteId) => {
+      const { persisted, favoriteTabIdByFavId } = get()
+      const current = persisted.favorites ?? []
+      if (favoriteId in favoriteTabIdByFavId) {
+        const nextLinks = { ...favoriteTabIdByFavId }
+        delete nextLinks[favoriteId]
+        await setFavoriteTabLinks(nextLinks)
+      }
+      await commitPersisted({
+        ...persisted,
+        favorites: current.filter((fav) => fav.id !== favoriteId)
+      })
+      showFeedback('info', 'Favorito quitado.')
+    },
+
+    reorderFavorite: async (draggedFavoriteId, targetFavoriteId, position) => {
+      const { persisted } = get()
+      const current = persisted.favorites ?? []
+      const reordered = reorderFavoriteList(current, draggedFavoriteId, targetFavoriteId, position)
+      await commitPersisted({
+        ...persisted,
+        favorites: reordered
+      })
+    },
+
+    pinTabToFavorites: async (tabId, insertRelativeTo) => {
+      const { persisted, tabs } = get()
+      const activeWsId = persisted.activeWorkspaceId
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab) return false
+
+      if (!isAllowedRemoteUrl(tab.url)) {
+        showFeedback('error', 'Solo puedes fijar páginas web (http/https) en Favoritos.')
+        return false
+      }
+
+      const current = persisted.favorites ?? []
+      const wsFavorites = filterFavoritesForWorkspace(current, activeWsId)
+      const existing = wsFavorites.find((fav) => doesTabUrlMatchFavorite(tab.url, fav.url))
+      let nextList = [...current]
+      let targetFavoriteId = existing?.id ?? null
+
+      if (!targetFavoriteId) {
+        if (wsFavorites.length >= MAX_FAVORITE_SHORTCUTS) {
+          showFeedback(
+            'error',
+            `Has alcanzado el límite máximo de ${MAX_FAVORITE_SHORTCUTS} favoritos en este espacio.`
+          )
+          return false
+        }
+        const normalizedUrl = normalizeFavoriteUrl(tab.url)
+        if (!normalizedUrl) {
+          showFeedback('error', 'Solo se permiten direcciones válidas http:// o https://.')
+          return false
+        }
+        const rand =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID().slice(0, 8)
+            : Math.random().toString(36).slice(2, 10)
+        const created: FavoriteShortcut = {
+          id: `fav-${rand}`,
+          title: (tab.title || extractFavoriteDisplayHost(normalizedUrl)).slice(0, 60),
+          url: normalizedUrl,
+          favicon: resolveFavoriteFavicon(normalizedUrl, tab.favicon),
+          workspaceId: activeWsId
+        }
+        nextList = [...current, created]
+        targetFavoriteId = created.id
+      }
+
+      if (
+        insertRelativeTo &&
+        targetFavoriteId &&
+        targetFavoriteId !== insertRelativeTo.targetFavId
+      ) {
+        nextList = reorderFavoriteList(
+          nextList,
+          targetFavoriteId,
+          insertRelativeTo.targetFavId,
+          insertRelativeTo.position
+        )
+      }
+
+      // Vincular explícitamente favId -> tabId para que nunca aparezca abajo aunque redirija
+      if (targetFavoriteId) {
+        await setFavoriteTabLinks({
+          ...get().favoriteTabIdByFavId,
+          [targetFavoriteId]: tab.id
+        })
+      }
+
+      await commitPersisted({
+        ...persisted,
+        favorites: nextList
+      })
+
+      // Sacar de colección y fijar en Chrome para que la pestaña viva exclusivamente desde su ventanita 3×3
+      try {
+        if (tab.groupId >= 0) {
+          await ungroupChromeTabs([tab.id])
+        }
+        if (!tab.pinned) {
+          await togglePinChromeTab(tab.id, true)
+        }
+      } catch {
+        // Ignorar si Chrome no permite fijar o desagrupar esta pestaña en ese instante
+      }
+
+      await get().refreshLiveTabs()
+      showFeedback('info', `«${tab.title || 'Pestaña'}» fijado en Favoritos 3×3.`)
+      return true
+    },
+
+    openFavorite: async (favoriteId, forceNewTab = false) => {
+      const { persisted, tabs, favoriteTabIdByFavId } = get()
+      const favorite = (persisted.favorites ?? []).find((fav) => fav.id === favoriteId)
+      if (!favorite) return
+
+      if (!forceNewTab) {
+        // 1. Reutilizar primero la pestaña ya vinculada explícitamente por ID (inmune a redirecciones SSO)
+        const linkedTabId = favoriteTabIdByFavId[favorite.id]
+        const linkedTab =
+          linkedTabId !== undefined ? tabs.find((tab) => tab.id === linkedTabId) : undefined
+        if (linkedTab) {
+          await activateChromeTab(linkedTab.id)
+          await get().refreshLiveTabs()
+          return
+        }
+
+        // 2. Respaldo: buscar si ya existe una pestaña abierta con el mismo servicio/URL
+        const existingTab = tabs.find((tab) => doesTabUrlMatchFavorite(tab.url, favorite.url))
+        if (existingTab) {
+          await setFavoriteTabLinks({
+            ...favoriteTabIdByFavId,
+            [favorite.id]: existingTab.id
+          })
+          if (!existingTab.pinned) {
+            try {
+              if (existingTab.groupId >= 0) {
+                await ungroupChromeTabs([existingTab.id])
+              }
+              await togglePinChromeTab(existingTab.id, true)
+            } catch {
+              // Ignorar si no se pudo fijar
+            }
+          }
+          await activateChromeTab(existingTab.id)
+          await get().refreshLiveTabs()
+          return
+        }
+
+        // 3. Reutilizar la pestaña activa actual si es una "Nueva pestaña" vacía para no acumular pestañas abajo
+        const activeTab = tabs.find((t) => t.active)
+        if (
+          activeTab &&
+          !activeTab.pinned &&
+          activeTab.groupId < 0 &&
+          isReusableEmptyNewTabUrl(activeTab.url)
+        ) {
+          await setFavoriteTabLinks({
+            ...favoriteTabIdByFavId,
+            [favorite.id]: activeTab.id
+          })
+          await navigateAndPinChromeTab(activeTab.id, favorite.url)
+          await get().refreshLiveTabs()
+          return
+        }
+      }
+
+      // 4. Crear nueva pestaña: fijada y vinculada al favorito si es apertura normal; normal si forceNewTab
+      const createdId = await createChromeTab(favorite.url, true, !forceNewTab)
+      if (!forceNewTab && createdId !== null) {
+        await setFavoriteTabLinks({
+          ...get().favoriteTabIdByFavId,
+          [favorite.id]: createdId
+        })
+      }
+      await get().refreshLiveTabs()
     },
 
     addToolCategory: async (name, color) => {

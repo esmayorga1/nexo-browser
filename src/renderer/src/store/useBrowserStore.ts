@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from '@shared/constants'
 import type {
   AddBookmarkPayload,
+  AddFavoritePayload,
   AddToolPayload,
   BookmarkActionResult,
   BrowserHubTab,
@@ -17,12 +18,15 @@ import type {
   DeleteTabGroupPayload,
   DownloadActionResult,
   ExtensionActionResult,
+  FavoriteActionResult,
   HistoryEntry,
   ImportChromeExtensionPayload,
   MoveTabPayload,
   NavigationResult,
+  OpenFavoritePayload,
   ProfileActionResult,
   QuickLinkItem,
+  ReorderFavoritePayload,
   ReorderToolCategoryPayload,
   ReorderToolPayload,
   RespondPermissionPayload,
@@ -41,6 +45,7 @@ import type {
   FullBackupExportResult,
   FullBackupImportResult,
   UpdateBookmarkPayload,
+  UpdateFavoritePayload,
   UpdateProfilePayload,
   UpdateTabGroupPayload,
   UpdateToolCategoryPayload,
@@ -80,6 +85,7 @@ interface BrowserStoreState {
   extensionActionError: string | null
   isHubModalOpen: boolean
   isCommandPaletteOpen: boolean
+  isCreateCollectionOpen: boolean
   isSaveToolModalOpen: boolean
   saveToolDraft: SaveToolDraft | null
   hubActiveTab: BrowserHubTab
@@ -113,6 +119,7 @@ interface BrowserStoreState {
   sidePanelOpenInTab: () => Promise<void>
   openCommandPalette: () => Promise<void>
   closeCommandPalette: () => Promise<void>
+  setCreateCollectionOpen: (open: boolean) => void
   openSaveToolModal: (draft?: Partial<SaveToolDraft>) => Promise<void>
   closeSaveToolModal: () => Promise<void>
   createToolCategory: (payload: CreateToolCategoryPayload) => Promise<ToolCategoryActionResult>
@@ -188,6 +195,11 @@ interface BrowserStoreState {
   toggleSidebar: () => Promise<void>
   setSidebarWidth: (width: number, syncMain?: boolean) => Promise<void>
   setQuickLinks: (quickLinks: QuickLinkItem[]) => Promise<void>
+  addFavorite: (payload: AddFavoritePayload) => Promise<FavoriteActionResult>
+  updateFavorite: (payload: UpdateFavoritePayload) => Promise<FavoriteActionResult>
+  removeFavorite: (favoriteId: string) => Promise<FavoriteActionResult>
+  reorderFavorite: (payload: ReorderFavoritePayload) => Promise<FavoriteActionResult>
+  openFavorite: (payload: OpenFavoritePayload) => Promise<void>
   clearAddressError: () => void
   openProfileModal: () => Promise<void>
   closeProfileModal: () => Promise<void>
@@ -227,6 +239,7 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   extensionActionError: null,
   isHubModalOpen: false,
   isCommandPaletteOpen: false,
+  isCreateCollectionOpen: false,
   isSaveToolModalOpen: false,
   saveToolDraft: null,
   hubActiveTab: 'history',
@@ -466,6 +479,10 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     ) {
       await api.setOverlayVisible(false)
     }
+  },
+
+  setCreateCollectionOpen: (open) => {
+    set({ isCreateCollectionOpen: open })
   },
 
   openSaveToolModal: async (draft) => {
@@ -1320,6 +1337,36 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     if (api) {
       await api.setQuickLinks(quickLinks)
     }
+  },
+
+  addFavorite: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de favoritos no disponible.' }
+    return api.addFavorite(payload)
+  },
+
+  updateFavorite: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de favoritos no disponible.' }
+    return api.updateFavorite(payload)
+  },
+
+  removeFavorite: async (favoriteId) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de favoritos no disponible.' }
+    return api.removeFavorite(favoriteId)
+  },
+
+  reorderFavorite: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return { ok: false, error: 'Servicio de favoritos no disponible.' }
+    return api.reorderFavorite(payload)
+  },
+
+  openFavorite: async (payload) => {
+    const api = window.nexoAPI
+    if (!api) return
+    await api.openFavorite(payload)
   },
 
   clearAddressError: () => {

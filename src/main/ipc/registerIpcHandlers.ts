@@ -8,6 +8,7 @@ import type {
   ClearBrowsingDataResult,
   DownloadActionResult,
   ExtensionActionResult,
+  FavoriteActionResult,
   HistoryEntry,
   NavigationResult,
   ProfileActionResult,
@@ -24,6 +25,7 @@ import type {
 } from '@shared/types'
 import {
   addBookmarkPayloadSchema,
+  addFavoritePayloadSchema,
   addToolPayloadSchema,
   autoSuspendMinutesSchema,
   clearBrowsingDataPayloadSchema,
@@ -42,9 +44,11 @@ import {
   moveTabPayloadSchema,
   navigateTabPayloadSchema,
   openExtensionPopupPayloadSchema,
+  openFavoritePayloadSchema,
   overlayVisibleSchema,
   profileIdSchema,
   quickLinksListSchema,
+  reorderFavoritePayloadSchema,
   reorderToolCategoryPayloadSchema,
   reorderToolPayloadSchema,
   respondPermissionPayloadSchema,
@@ -59,6 +63,7 @@ import {
   toggleBookmarkPayloadSchema,
   toggleExtensionFlagPayloadSchema,
   updateBookmarkPayloadSchema,
+  updateFavoritePayloadSchema,
   updateProfilePayloadSchema,
   updateTabGroupPayloadSchema,
   updateToolCategoryPayloadSchema,
@@ -469,7 +474,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
 
   ipcMain.handle(
     IPC_INVOKE.WORKSPACE_DELETE,
-    (event, rawWorkspaceId: unknown): WorkspaceActionResult => {
+    async (event, rawWorkspaceId: unknown): Promise<WorkspaceActionResult> => {
       assertAuthorizedSender(event, windowManager)
       const workspaceId = workspaceIdSchema.parse(rawWorkspaceId)
       const activeProfileId = profileService.getActiveProfile().id
@@ -480,6 +485,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       }
 
       tabManager.destroyWorkspaceTabsAndGroups(activeProfileId, workspaceId)
+      await profileService.removeFavoritesForWorkspace(activeProfileId, workspaceId)
       const deleteResult = workspaceService.deleteWorkspace(activeProfileId, workspaceId)
       if (!deleteResult.ok) {
         return { ok: false, error: deleteResult.error }
@@ -542,6 +548,73 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       const quickLinks = quickLinksListSchema.parse(rawQuickLinks)
       await profileService.setActiveQuickLinks(quickLinks)
       broadcastState()
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.FAVORITE_ADD,
+    async (event, rawPayload: unknown): Promise<FavoriteActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = addFavoritePayloadSchema.parse(rawPayload)
+      const activeProfileId = profileService.getActiveProfile().id
+      const activeWorkspaceId = workspaceService.getActiveWorkspaceId(activeProfileId)
+      const result = await profileService.addActiveFavorite(payload, activeWorkspaceId)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.FAVORITE_UPDATE,
+    async (event, rawPayload: unknown): Promise<FavoriteActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = updateFavoritePayloadSchema.parse(rawPayload)
+      const result = await profileService.updateActiveFavorite(payload)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.FAVORITE_REMOVE,
+    async (event, rawFavoriteId: unknown): Promise<FavoriteActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const favoriteId = entityIdSchema.parse(rawFavoriteId)
+      const result = await profileService.removeActiveFavorite(favoriteId)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.FAVORITE_REORDER,
+    async (event, rawPayload: unknown): Promise<FavoriteActionResult> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = reorderFavoritePayloadSchema.parse(rawPayload)
+      const result = await profileService.reorderActiveFavorite(payload)
+      if (result.ok) {
+        broadcastState()
+      }
+      return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_INVOKE.FAVORITE_OPEN,
+    async (event, rawPayload: unknown): Promise<void> => {
+      assertAuthorizedSender(event, windowManager)
+      const payload = openFavoritePayloadSchema.parse(rawPayload)
+      const favorite = profileService
+        .getActiveFavorites()
+        .find((item) => item.id === payload.favoriteId)
+      if (!favorite) return
+      tabManager.openOrFocusFavorite(favorite, Boolean(payload.forceNewTab))
     }
   )
 
@@ -1160,10 +1233,17 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
       try {
         const sessionSnapshot = tabManager.exportProfileSession(activeProfile.id)
         const toolsLibrary = toolsService.getLibrary(activeProfile.id)
-        const backupPayload = exportDesktopProfileToPortableBackup(sessionSnapshot, toolsLibrary, {
-          theme: activeProfile.theme,
-          autoSuspendMinutes: profileService.getActiveAutoSuspendMinutes()
-        })
+        const favorites = profileService.getFavoritesForProfile(activeProfile.id)
+        const backupPayload = exportDesktopProfileToPortableBackup(
+          sessionSnapshot,
+          toolsLibrary,
+          {
+            theme: activeProfile.theme,
+            autoSuspendMinutes: profileService.getActiveAutoSuspendMinutes()
+          },
+          Date.now(),
+          favorites
+        )
 
         await writeFile(saveResult.filePath, `${JSON.stringify(backupPayload, null, 2)}\n`, 'utf8')
         return {
@@ -1218,6 +1298,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): () => void {
 
         const activeProfileId = profileService.getActiveProfile().id
         tabManager.restoreProfileSession(activeProfileId, converted.data.session)
+
+        if (converted.data.favorites.length > 0) {
+          await profileService.setFavoritesForProfile(activeProfileId, converted.data.favorites)
+        }
 
         let importedToolsCount = 0
         if (converted.data.toolsImportPayload) {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type JSX, type KeyboardEvent } from 'react'
-import { Eye, Globe, Layers, Moon, Plus, Search, Sun, Wrench, X, Zap } from 'lucide-react'
+import { Eye, FolderPlus, Globe, Layers, Moon, Plus, Search, Sun, Wrench, X, Zap } from 'lucide-react'
 import { filterPaletteItems, type PaletteSearchItem } from '@shared/commandPaletteSearch'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { CHROME_GROUP_COLOR_HEX } from '../../types/extension'
@@ -27,6 +27,7 @@ export function CommandPalette(): JSX.Element | null {
   const quickSwitchPreviousTab = useNexoExtensionStore((s) => s.quickSwitchPreviousTab)
   const setMruSwitcherOpen = useNexoExtensionStore((s) => s.setMruSwitcherOpen)
   const setBackupModalOpen = useNexoExtensionStore((s) => s.setBackupModalOpen)
+  const setCreateCollectionOpen = useNexoExtensionStore((s) => s.setCreateCollectionOpen)
   const saveCurrentSessionBackupNow = useNexoExtensionStore((s) => s.saveCurrentSessionBackupNow)
   const restoreLastSessionBackup = useNexoExtensionStore((s) => s.restoreLastSessionBackup)
   const openShortcutsSettings = useNexoExtensionStore((s) => s.openShortcutsSettings)
@@ -110,10 +111,23 @@ export function CommandPalette(): JSX.Element | null {
       id: 'act:new-tab',
       category: 'action',
       title: 'Abrir nueva pestaña',
-      subtitle: 'Crea una pestaña en la ventana actual',
-      keywords: 'nueva pestana crear tab',
-      badge: 'Acción',
+      subtitle: 'Crea una pestaña en la ventana actual (también Ctrl+T)',
+      keywords: 'nueva pestana crear tab ctrl t',
+      badge: 'Ctrl+T',
       run: () => newTab()
+    })
+
+    items.push({
+      id: 'act:new-collection',
+      category: 'action',
+      title: 'Crear nueva colección',
+      subtitle: 'Agrupa la pestaña actual en una colección con nombre y color',
+      keywords: 'nueva coleccion crear grupo carpeta alt g',
+      badge: 'Alt+G',
+      run: () => {
+        setActiveSection('tabs')
+        setCreateCollectionOpen(true)
+      }
     })
 
     if (activeTab && isAllowedRemoteUrl(activeTab.url)) {
@@ -163,11 +177,21 @@ export function CommandPalette(): JSX.Element | null {
     items.push({
       id: 'act:open-tools',
       category: 'action',
-      title: 'Ir a Biblioteca de Herramientas',
-      subtitle: 'Gestionar categorías y exportar/importar JSON',
-      keywords: 'herramientas biblioteca json',
-      badge: 'Vista',
+      title: 'Abrir Biblioteca de Herramientas',
+      subtitle: 'Ver tus herramientas guardadas, categorías y exportar/importar JSON',
+      keywords: 'herramientas biblioteca json tools alt h',
+      badge: 'Alt+H',
       run: () => setActiveSection('tools')
+    })
+
+    items.push({
+      id: 'act:open-tabs',
+      category: 'action',
+      title: 'Volver a vista de Pestañas',
+      subtitle: 'Regresa a tus pestañas, colecciones y Favoritos 3×3',
+      keywords: 'pestanas volver tabs lista',
+      badge: 'Esc',
+      run: () => setActiveSection('tabs')
     })
 
     items.push({
@@ -262,6 +286,7 @@ export function CommandPalette(): JSX.Element | null {
     quickSwitchPreviousTab,
     setMruSwitcherOpen,
     setBackupModalOpen,
+    setCreateCollectionOpen,
     saveCurrentSessionBackupNow,
     restoreLastSessionBackup,
     openShortcutsSettings
@@ -319,6 +344,9 @@ export function CommandPalette(): JSX.Element | null {
       return <Wrench className="h-4 w-4 shrink-0 text-[#2563eb] dark:text-[#60a5fa]" />
     }
     if (item.id === 'act:new-tab') return <Plus className="h-4 w-4 shrink-0 text-[#2563eb]" />
+    if (item.id === 'act:new-collection') {
+      return <FolderPlus className="h-4 w-4 shrink-0 text-[#2563eb]" />
+    }
     if (item.id === 'act:discard-inactive') {
       return <Moon className="h-4 w-4 shrink-0 text-emerald-600" />
     }

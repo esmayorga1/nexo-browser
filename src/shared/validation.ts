@@ -1,3 +1,4 @@
+import { MAX_FAVORITE_SHORTCUTS_TOTAL } from './favorites'
 import { z } from 'zod'
 import {
   MANAGED_PERMISSIONS,
@@ -140,7 +141,8 @@ export const moveTabPayloadSchema = z.object({
   tabId: tabIdSchema,
   targetPinned: z.boolean().optional(),
   targetGroupId: groupIdSchema.nullable().optional(),
-  targetIndex: z.number().int().min(0).max(10000).optional()
+  targetIndex: z.number().int().min(0).max(10000).optional(),
+  favoriteId: entityIdSchema.nullable().optional()
 })
 
 export const createTabPayloadSchema = z
@@ -350,6 +352,52 @@ export const quickLinkItemSchema = z.object({
 export const quickLinksListSchema = z
   .array(quickLinkItemSchema)
   .max(MAX_QUICK_LINKS_PER_PROFILE)
+
+export const favoriteTitleSchema = z
+  .string()
+  .trim()
+  .min(1, 'El nombre del favorito no puede estar vacío.')
+  .max(60, 'El nombre del favorito no puede superar 60 caracteres.')
+
+export const favoriteShortcutSchema = z.object({
+  id: entityIdSchema,
+  title: favoriteTitleSchema,
+  url: z.string().trim().min(1).max(4096),
+  favicon: z.string().max(4096).nullable(),
+  color: accentColorSchema.optional(),
+  workspaceId: workspaceIdSchema.optional()
+})
+
+export const favoritesListSchema = z
+  .array(favoriteShortcutSchema)
+  .max(MAX_FAVORITE_SHORTCUTS_TOTAL)
+
+export const addFavoritePayloadSchema = z.object({
+  title: favoriteTitleSchema,
+  url: z.string().trim().min(1).max(4096),
+  favicon: z.string().max(4096).nullable().optional(),
+  color: accentColorSchema.optional(),
+  workspaceId: workspaceIdSchema.optional()
+})
+
+export const updateFavoritePayloadSchema = z.object({
+  favoriteId: entityIdSchema,
+  title: favoriteTitleSchema.optional(),
+  url: z.string().trim().min(1).max(4096).optional(),
+  favicon: z.string().max(4096).nullable().optional(),
+  color: accentColorSchema.optional()
+})
+
+export const reorderFavoritePayloadSchema = z.object({
+  draggedFavoriteId: entityIdSchema,
+  targetFavoriteId: entityIdSchema,
+  position: z.enum(['before', 'after'])
+})
+
+export const openFavoritePayloadSchema = z.object({
+  favoriteId: entityIdSchema,
+  forceNewTab: z.boolean().optional()
+})
 
 export const clearBrowsingDataPayloadSchema = z.object({
   cache: z.boolean(),

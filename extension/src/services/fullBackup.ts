@@ -1,4 +1,11 @@
 import { z } from 'zod'
+import { DEFAULT_WORKSPACE_ID } from '@shared/constants'
+import {
+  MAX_FAVORITE_SHORTCUTS_TOTAL,
+  normalizeFavoriteUrl,
+  resolveFavoriteFavicon,
+  type FavoriteShortcut
+} from '@shared/favorites'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { accentColorSchema } from '@shared/validation'
 import type {
@@ -39,6 +46,7 @@ const workspaceSchema = z.object({
   name: z.string().trim().min(1).max(40),
   color: accentColorSchema.catch('#2563eb'),
   savedTabs: z.array(savedTabSnapshotSchema).max(500).default([]),
+  savedPinnedTabs: z.array(savedTabSnapshotSchema).max(200).optional().default([]),
   createdAt: z.number().finite().nonnegative().optional().default(0)
 })
 
@@ -78,6 +86,15 @@ const activeSessionBackupSchema = z.object({
   tabs: z.array(savedTabSnapshotSchema).max(500).default([])
 })
 
+const favoriteShortcutSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().trim().min(1).max(60),
+  url: z.string().trim().min(1).max(4096),
+  favicon: z.string().max(4096).nullable().optional().default(null),
+  color: accentColorSchema.optional(),
+  workspaceId: z.string().min(1).max(128).optional()
+})
+
 export const nexoFullBackupSchema = z.object({
   format: z.literal('nexo-extension-backup'),
   version: z.literal(1),
@@ -85,6 +102,7 @@ export const nexoFullBackupSchema = z.object({
   activeWorkspaceId: z.string().min(1).max(128),
   workspaces: z.array(workspaceSchema).min(1).max(50),
   hiddenCollections: z.array(hiddenCollectionSchema).max(200).default([]),
+  favorites: z.array(favoriteShortcutSchema).max(MAX_FAVORITE_SHORTCUTS_TOTAL).default([]),
   tools: z
     .object({
       categories: z.array(toolCategorySchema).max(100),
@@ -215,6 +233,7 @@ export function exportFullExtensionBackupToJson(
     activeWorkspaceId: state.activeWorkspaceId,
     workspaces: state.workspaces,
     hiddenCollections: state.hiddenCollections,
+    favorites: state.favorites ?? [],
     tools: state.tools,
     settings: state.settings,
     lastSessionBackup: liveBackup ?? state.lastSessionBackup ?? null
@@ -258,6 +277,9 @@ export function importFullExtensionBackupFromJson(
     name: ws.name,
     color: ws.color,
     savedTabs: sanitizeSavedTabs(ws.savedTabs),
+    savedPinnedTabs: sanitizeSavedTabs(ws.savedPinnedTabs ?? []).filter((t) =>
+      isAllowedRemoteUrl(t.url)
+    ),
     createdAt: ws.createdAt || Date.now()
   }))
 
@@ -331,11 +353,38 @@ export function importFullExtensionBackupFromJson(
     }
   }
 
+  const seenFavKeys = new Set<string>()
+  const safeFavorites: FavoriteShortcut[] = (data.favorites ?? [])
+    .map((fav): FavoriteShortcut | null => {
+      const normalizedUrl = normalizeFavoriteUrl(fav.url)
+      if (!normalizedUrl) return null
+      const wsId =
+        fav.workspaceId && validWsIds.has(fav.workspaceId)
+          ? fav.workspaceId
+          : validWsIds.has(DEFAULT_WORKSPACE_ID)
+            ? DEFAULT_WORKSPACE_ID
+            : activeWorkspaceId
+      const key = `${wsId}::${normalizedUrl.toLowerCase()}`
+      if (seenFavKeys.has(key)) return null
+      seenFavKeys.add(key)
+      return {
+        id: fav.id,
+        title: fav.title.trim().slice(0, 60),
+        url: normalizedUrl,
+        favicon: resolveFavoriteFavicon(normalizedUrl, fav.favicon),
+        workspaceId: wsId,
+        ...(fav.color ? { color: fav.color } : {})
+      }
+    })
+    .filter((fav): fav is FavoriteShortcut => fav !== null)
+    .slice(0, MAX_FAVORITE_SHORTCUTS_TOTAL)
+
   const state: PersistedNexoExtensionState = {
     version: 1,
     activeWorkspaceId,
     workspaces: safeWorkspaces,
     hiddenCollections: safeHiddenCollections,
+    favorites: safeFavorites,
     tools: {
       categories: safeCategories,
       items: safeToolsItems

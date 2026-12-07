@@ -40,6 +40,7 @@ export function createDefaultPersistedState(now = Date.now()): PersistedNexoExte
       }
     ],
     hiddenCollections: [],
+    favorites: [],
     tools: createDefaultToolsLibrary(now),
     settings: {
       theme: 'light',
@@ -183,9 +184,26 @@ export function deleteWorkspaceRecord(
       ...state,
       activeWorkspaceId: nextActiveId,
       workspaces: remaining,
-      hiddenCollections: state.hiddenCollections.filter((c) => c.workspaceId !== workspaceId)
+      hiddenCollections: state.hiddenCollections.filter((c) => c.workspaceId !== workspaceId),
+      favorites: (state.favorites ?? []).filter(
+        (fav) => (fav.workspaceId ?? DEFAULT_WORKSPACE_ID) !== workspaceId
+      )
     }
   }
+}
+
+export function buildPinnedSnapshotsFromTabs(
+  tabs: readonly LiveChromeTab[]
+): SavedTabSnapshot[] {
+  return tabs
+    .filter((tab) => tab.pinned && isAllowedRemoteUrl(tab.url))
+    .map((tab) => ({
+      title: tab.title || tab.url,
+      url: tab.url,
+      favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
+      groupName: null,
+      groupColor: null
+    }))
 }
 
 function isNewTabUrl(rawUrl: string): boolean {

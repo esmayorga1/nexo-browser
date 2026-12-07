@@ -1201,6 +1201,7 @@ async function bootstrap(): Promise<void> {
       theme: activeProfile.theme,
       searchEngineId: activeProfile.searchEngineId,
       quickLinks: profileService.getActiveQuickLinks(),
+      favorites: profileService.getActiveFavorites(),
       isSidebarOpen: config.isSidebarOpen,
       sidebarWidth: config.sidebarWidth
     }
@@ -1544,15 +1545,15 @@ app.on('before-quit', (event) => {
   ctx.extensionPopupManager.closePopup()
   ctx.chromeExtensionsRuntime.destroyAll()
 
-  void ctx.sessionPersistence
-    .flushAll()
-    .catch(() => {
-      // No impedir el cierre de la aplicación si falla el guardado final
-    })
-    .finally(() => {
-      ctx.tabManager.destroyAll()
-      app.quit()
-    })
+  void Promise.allSettled([
+    ctx.sessionPersistence.flushAll(),
+    ctx.profileService.flushSessionsForQuit(ctx.tabManager.getLoadedProfileIds(), (profileId) =>
+      ctx.tabManager.getPinnedTabUrlsForProfile(profileId)
+    )
+  ]).finally(() => {
+    ctx.tabManager.destroyAll()
+    app.quit()
+  })
 })
 
 app.on('window-all-closed', () => {

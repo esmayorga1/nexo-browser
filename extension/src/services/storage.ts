@@ -1,8 +1,10 @@
-import type { PersistedNexoExtensionState } from '../types/extension'
+import type { ActiveSessionBackup, FavoriteShortcut, PersistedNexoExtensionState } from '../types/extension'
 import { createDefaultToolsLibrary } from './toolsLibrary'
 import { createDefaultPersistedState } from './workspacesAndCollections'
 
-const STORAGE_KEY = 'nexo_extension_state_v1'
+export const STORAGE_KEY = 'nexo_extension_state_v1'
+export const FAVORITES_STORAGE_KEY = 'nexo_favorites_v1'
+export const SESSION_BACKUP_STORAGE_KEY = 'nexo_session_backup_v1'
 
 export async function loadPersistedExtensionState(): Promise<PersistedNexoExtensionState> {
   const fallback = createDefaultPersistedState()
@@ -11,11 +13,28 @@ export async function loadPersistedExtensionState(): Promise<PersistedNexoExtens
   }
 
   try {
-    const raw = await chrome.storage.local.get<Record<string, unknown>>(STORAGE_KEY)
+    const raw = await chrome.storage.local.get<Record<string, unknown>>([
+      STORAGE_KEY,
+      FAVORITES_STORAGE_KEY,
+      SESSION_BACKUP_STORAGE_KEY
+    ])
     const candidate = raw[STORAGE_KEY] as Partial<PersistedNexoExtensionState> | undefined
+    const dedicatedFavorites = raw[FAVORITES_STORAGE_KEY]
+    const dedicatedBackup = raw[SESSION_BACKUP_STORAGE_KEY] as ActiveSessionBackup | null | undefined
+
     if (!candidate || typeof candidate !== 'object') {
-      await chrome.storage.local.set({ [STORAGE_KEY]: fallback })
-      return fallback
+      const initial: PersistedNexoExtensionState = {
+        ...fallback,
+        favorites: Array.isArray(dedicatedFavorites)
+          ? (dedicatedFavorites as FavoriteShortcut[])
+          : fallback.favorites,
+        lastSessionBackup:
+          dedicatedBackup && typeof dedicatedBackup === 'object' && Array.isArray(dedicatedBackup.tabs)
+            ? dedicatedBackup
+            : fallback.lastSessionBackup
+      }
+      await chrome.storage.local.set({ [STORAGE_KEY]: initial })
+      return initial
     }
 
     const workspaces =
@@ -30,6 +49,13 @@ export async function loadPersistedExtensionState(): Promise<PersistedNexoExtens
     const hiddenCollections = Array.isArray(candidate.hiddenCollections)
       ? candidate.hiddenCollections
       : []
+
+    // Priorizar la llave dedicada de Favoritos (inmune a escrituras en segundo plano del Service Worker)
+    const favorites = Array.isArray(dedicatedFavorites)
+      ? (dedicatedFavorites as FavoriteShortcut[])
+      : Array.isArray(candidate.favorites)
+        ? candidate.favorites
+        : []
 
     const tools =
       candidate.tools &&
@@ -48,11 +74,12 @@ export async function loadPersistedExtensionState(): Promise<PersistedNexoExtens
           : 30
     }
 
+    const backupSource = dedicatedBackup !== undefined ? dedicatedBackup : candidate.lastSessionBackup
     const lastSessionBackup =
-      candidate.lastSessionBackup &&
-      typeof candidate.lastSessionBackup === 'object' &&
-      Array.isArray(candidate.lastSessionBackup.tabs)
-        ? candidate.lastSessionBackup
+      backupSource &&
+      typeof backupSource === 'object' &&
+      Array.isArray(backupSource.tabs)
+        ? backupSource
         : null
 
     return {
@@ -60,6 +87,7 @@ export async function loadPersistedExtensionState(): Promise<PersistedNexoExtens
       activeWorkspaceId,
       workspaces,
       hiddenCollections,
+      favorites,
       tools,
       settings,
       lastSessionBackup
@@ -75,5 +103,22 @@ export async function savePersistedExtensionState(
   if (typeof chrome === 'undefined' || !chrome.storage?.local) {
     return
   }
-  await chrome.storage.local.set({ [STORAGE_KEY]: state })
+  await chrome.storage.local.set({
+    [STORAGE_KEY]: state,
+    [FAVORITES_STORAGE_KEY]: state.favorites ?? [],
+    [SESSION_BACKUP_STORAGE_KEY]: state.lastSessionBackup ?? null
+  })
+}
+
+/**
+ * Guarda únicamente el respaldo de sesión en su propia llave aislada para que el
+ * Service Worker jamás pueda sobrescribir Favoritos, Espacios ni Herramientas.
+ */
+export async function saveSessionBackupOnly(backup: ActiveSessionBackup): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return
+  }
+  await chrome.storage.local.set({
+    [SESSION_BACKUP_STORAGE_KEY]: backup
+  })
 }

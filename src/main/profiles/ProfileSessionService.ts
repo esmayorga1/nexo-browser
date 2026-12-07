@@ -9,6 +9,7 @@ import {
   DEFAULT_QUICK_LINKS,
   DEFAULT_SEARCH_ENGINE_ID,
   DEFAULT_SIDE_PANEL_URL,
+  DEFAULT_WORKSPACE_ID,
   MAX_PROFILES,
   PROFILE_ACCENT_COLORS,
   SIDE_PANEL_DEFAULT_WIDTH,
@@ -16,19 +17,33 @@ import {
   SIDE_PANEL_MIN_WIDTH
 } from '@shared/constants'
 import type {
+  AddFavoritePayload,
   ClearBrowsingDataPayload,
   CreateProfilePayload,
+  FavoriteActionResult,
+  FavoriteShortcut,
   ProfileActionResult,
   ProfileConfig,
   ProfileRecord,
   ProfileSummary,
   QuickLinkItem,
+  ReorderFavoritePayload,
   ThemeMode,
+  UpdateFavoritePayload,
   UpdateProfilePayload
 } from '@shared/types'
+import {
+  filterFavoritesForWorkspace,
+  MAX_FAVORITE_SHORTCUTS,
+  MAX_FAVORITE_SHORTCUTS_TOTAL,
+  normalizeFavoriteUrl,
+  reorderFavoriteList,
+  resolveFavoriteFavicon
+} from '@shared/favorites'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { resolveSearchEngineUrl } from '../config/AppConfigService'
 import { sanitizeBrowserUserAgent } from '../navigation/userAgent'
+import { persistSessionForCleanShutdown } from './sessionCookiePersistence'
 import type { DownloadService } from '../downloads/DownloadService'
 import type { PermissionService } from '../permissions/PermissionService'
 import type { ProfileStoragePort } from '../persistence/StoragePort'
@@ -423,6 +438,275 @@ export class ProfileSessionService {
     }
     this.configs.set(record.id, nextConfig)
     await this.storage.saveProfileConfig(record.id, nextConfig)
+  }
+
+  public getFavoritesForProfile(profileId: string): FavoriteShortcut[] {
+    const config = this.configs.get(profileId)
+    if (!config?.favorites) {
+      return []
+    }
+    return config.favorites
+      .filter((item) => isAllowedRemoteUrl(item.url))
+      .map((item) => ({
+        ...item,
+        favicon: item.favicon && isAllowedRemoteUrl(item.favicon) ? item.favicon : null
+      }))
+  }
+
+  public getActiveFavorites(): FavoriteShortcut[] {
+    return this.getFavoritesForProfile(this.activeProfileId)
+  }
+
+  public async setFavoritesForProfile(
+    profileId: string,
+    rawFavorites: FavoriteShortcut[]
+  ): Promise<void> {
+    const record = this.findProfileRecord(profileId)
+    if (!record) return
+
+    const sanitized: FavoriteShortcut[] = []
+    const seenKeys = new Set<string>()
+    for (const item of rawFavorites) {
+      if (sanitized.length >= MAX_FAVORITE_SHORTCUTS_TOTAL) break
+      const normalized = normalizeFavoriteUrl(item.url)
+      if (!normalized) continue
+      const wsId = item.workspaceId ?? DEFAULT_WORKSPACE_ID
+      const key = `${wsId}::${normalized.toLowerCase()}`
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      sanitized.push({
+        id: item.id,
+        title: item.title.trim().slice(0, 60) || normalized,
+        url: normalized,
+        favicon: resolveFavoriteFavicon(normalized, item.favicon),
+        workspaceId: wsId,
+        ...(item.color ? { color: item.color } : {})
+      })
+    }
+
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: sanitized
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+  }
+
+  public async removeFavoritesForWorkspace(profileId: string, workspaceId: string): Promise<void> {
+    const record = this.findProfileRecord(profileId)
+    if (!record) return
+    const current = this.getFavoritesForProfile(record.id)
+    const remaining = current.filter(
+      (fav) => (fav.workspaceId ?? DEFAULT_WORKSPACE_ID) !== workspaceId
+    )
+    if (remaining.length === current.length) return
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: remaining
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+  }
+
+  public async addActiveFavorite(
+    payload: AddFavoritePayload,
+    fallbackWorkspaceId: string = DEFAULT_WORKSPACE_ID
+  ): Promise<FavoriteActionResult> {
+    const record = this.findProfileRecord(this.activeProfileId)
+    if (!record) {
+      return { ok: false, error: 'No se encontró el perfil activo.' }
+    }
+
+    const targetWorkspaceId = payload.workspaceId ?? fallbackWorkspaceId
+    const current = this.getFavoritesForProfile(record.id)
+    const workspaceCurrent = filterFavoritesForWorkspace(current, targetWorkspaceId)
+    if (workspaceCurrent.length >= MAX_FAVORITE_SHORTCUTS) {
+      return {
+        ok: false,
+        error: `Has alcanzado el límite máximo de ${MAX_FAVORITE_SHORTCUTS} favoritos en este espacio.`
+      }
+    }
+
+    const normalizedUrl = normalizeFavoriteUrl(payload.url)
+    if (!normalizedUrl) {
+      return { ok: false, error: 'Solo se permiten direcciones válidas http:// o https://.' }
+    }
+
+    const cleanTitle = payload.title.trim().slice(0, 60)
+    if (!cleanTitle) {
+      return { ok: false, error: 'Escribe un nombre para el favorito.' }
+    }
+
+    if (workspaceCurrent.some((item) => item.url.toLowerCase() === normalizedUrl.toLowerCase())) {
+      return { ok: false, error: 'Esta página ya está en los Favoritos de este espacio.' }
+    }
+
+    const favorite: FavoriteShortcut = {
+      id: `fav-${randomUUID().slice(0, 8)}`,
+      title: cleanTitle,
+      url: normalizedUrl,
+      favicon: resolveFavoriteFavicon(normalizedUrl, payload.favicon),
+      workspaceId: targetWorkspaceId,
+      ...(payload.color ? { color: payload.color } : {})
+    }
+
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: [...current, favorite]
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+    return { ok: true, favorite: { ...favorite } }
+  }
+
+  public async updateActiveFavorite(payload: UpdateFavoritePayload): Promise<FavoriteActionResult> {
+    const record = this.findProfileRecord(this.activeProfileId)
+    if (!record) {
+      return { ok: false, error: 'No se encontró el perfil activo.' }
+    }
+
+    const current = this.getFavoritesForProfile(record.id)
+    const idx = current.findIndex((item) => item.id === payload.favoriteId)
+    if (idx === -1) {
+      return { ok: false, error: 'No se encontró el favorito especificado.' }
+    }
+
+    const existing = current[idx]
+    const existingWsId = existing.workspaceId ?? DEFAULT_WORKSPACE_ID
+    let nextTitle = existing.title
+    if (payload.title !== undefined) {
+      const trimmed = payload.title.trim().slice(0, 60)
+      if (!trimmed) {
+        return { ok: false, error: 'El nombre del favorito no puede estar vacío.' }
+      }
+      nextTitle = trimmed
+    }
+
+    let nextUrl = existing.url
+    let nextFavicon = existing.favicon
+    if (payload.url !== undefined) {
+      const normalized = normalizeFavoriteUrl(payload.url)
+      if (!normalized) {
+        return { ok: false, error: 'Solo se permiten direcciones válidas http:// o https://.' }
+      }
+      if (
+        current.some(
+          (item) =>
+            item.id !== existing.id &&
+            (item.workspaceId ?? DEFAULT_WORKSPACE_ID) === existingWsId &&
+            item.url.toLowerCase() === normalized.toLowerCase()
+        )
+      ) {
+        return { ok: false, error: 'Ya existe otro favorito con esa dirección en este espacio.' }
+      }
+      nextUrl = normalized
+      if (nextUrl !== existing.url && payload.favicon === undefined) {
+        nextFavicon = resolveFavoriteFavicon(nextUrl, null)
+      }
+    }
+
+    if (payload.favicon !== undefined) {
+      nextFavicon = resolveFavoriteFavicon(nextUrl, payload.favicon)
+    }
+
+    const updated: FavoriteShortcut = {
+      ...existing,
+      title: nextTitle,
+      url: nextUrl,
+      favicon: nextFavicon,
+      ...(payload.color !== undefined ? { color: payload.color } : {})
+    }
+
+    const nextList = [...current]
+    nextList[idx] = updated
+
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: nextList
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+    return { ok: true, favorite: { ...updated } }
+  }
+
+  public async removeActiveFavorite(favoriteId: string): Promise<FavoriteActionResult> {
+    const record = this.findProfileRecord(this.activeProfileId)
+    if (!record) {
+      return { ok: false, error: 'No se encontró el perfil activo.' }
+    }
+
+    const current = this.getFavoritesForProfile(record.id)
+    const target = current.find((item) => item.id === favoriteId)
+    if (!target) {
+      return { ok: false, error: 'No se encontró el favorito especificado.' }
+    }
+
+    const nextList = current.filter((item) => item.id !== favoriteId)
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: nextList
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+    return { ok: true, favorite: { ...target } }
+  }
+
+  public async reorderActiveFavorite(payload: ReorderFavoritePayload): Promise<FavoriteActionResult> {
+    const record = this.findProfileRecord(this.activeProfileId)
+    if (!record) {
+      return { ok: false, error: 'No se encontró el perfil activo.' }
+    }
+
+    const current = this.getFavoritesForProfile(record.id)
+    const dragged = current.find((item) => item.id === payload.draggedFavoriteId)
+    if (!dragged) {
+      return { ok: false, error: 'No se encontró el favorito a mover.' }
+    }
+
+    const reordered = reorderFavoriteList(
+      current,
+      payload.draggedFavoriteId,
+      payload.targetFavoriteId,
+      payload.position
+    )
+
+    const currentConfig = this.configs.get(record.id) ?? createDefaultProfileConfig()
+    const nextConfig: ProfileConfig = {
+      ...currentConfig,
+      favorites: reordered
+    }
+    this.configs.set(record.id, nextConfig)
+    await this.storage.saveProfileConfig(record.id, nextConfig)
+    return { ok: true, favorite: { ...dragged } }
+  }
+
+  /**
+   * Vuelca almacenamiento local y preserva las cookies de sesión de los sitios fijados
+   * en Favoritos (y pestañas fijadas) antes de cerrar el navegador para que el correo y
+   * aplicaciones diarias no pierdan la sesión iniciada entre reinicios.
+   */
+  public async flushSessionsForQuit(
+    loadedProfileIds: readonly string[],
+    getPinnedUrlsForProfile?: (profileId: string) => string[]
+  ): Promise<void> {
+    const ids = new Set<string>([this.activeProfileId, ...loadedProfileIds])
+    for (const profileId of ids) {
+      const record = this.findProfileRecord(profileId)
+      if (!record) continue
+      try {
+        const targetSession = session.fromPartition(record.partition)
+        const favoriteUrls = this.getFavoritesForProfile(profileId).map((f) => f.url)
+        const pinnedUrls = getPinnedUrlsForProfile ? getPinnedUrlsForProfile(profileId) : []
+        await persistSessionForCleanShutdown(targetSession, [...favoriteUrls, ...pinnedUrls])
+      } catch {
+        // Nunca impedir el cierre del navegador por un error transitorio de sesión
+      }
+    }
   }
 
   public async getActiveCacheSize(): Promise<number> {

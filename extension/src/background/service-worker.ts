@@ -1,7 +1,7 @@
 import { isAllowedRemoteUrl } from '@shared/url'
 import { buildActiveSessionBackup } from '../services/fullBackup'
 import { recordMruActivation, removeMruTab } from '../services/mruHistory'
-import { loadPersistedExtensionState, savePersistedExtensionState } from '../services/storage'
+import { loadPersistedExtensionState, saveSessionBackupOnly } from '../services/storage'
 import { queryCurrentWindowState } from '../services/chromeTabsBridge'
 import type { PersistedNexoExtensionState } from '../types/extension'
 
@@ -95,10 +95,8 @@ async function captureActiveSessionBackup(): Promise<void> {
       return
     }
 
-    await savePersistedExtensionState({
-      ...state,
-      lastSessionBackup: nextBackup
-    })
+    // Guardar en la llave dedicada para no interferir jamás con Favoritos, Espacios o Herramientas
+    await saveSessionBackupOnly(nextBackup)
   } catch {
     // No interrumpir el service worker ante errores transitorios de ventana cerrada
   }

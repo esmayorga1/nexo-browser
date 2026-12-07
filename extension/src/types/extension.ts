@@ -1,4 +1,10 @@
-import type { ThemeMode, ToolCategory, ToolItem, ToolsLibraryState } from '@shared/types'
+import type {
+  FavoriteShortcut,
+  ThemeMode,
+  ToolCategory,
+  ToolItem,
+  ToolsLibraryState
+} from '@shared/types'
 
 export type ChromeGroupColor =
   | 'blue'
@@ -19,6 +25,7 @@ export interface SavedTabSnapshot {
   favicon: string | null
   groupName?: string | null
   groupColor?: ChromeGroupColor | null
+  favoriteId?: string | null
 }
 
 export interface HiddenCollectionRecord {
@@ -35,6 +42,7 @@ export interface ExtensionWorkspaceRecord {
   name: string
   color: string
   savedTabs: SavedTabSnapshot[]
+  savedPinnedTabs?: SavedTabSnapshot[]
   createdAt: number
 }
 
@@ -56,6 +64,7 @@ export interface PersistedNexoExtensionState {
   activeWorkspaceId: string
   workspaces: ExtensionWorkspaceRecord[]
   hiddenCollections: HiddenCollectionRecord[]
+  favorites: FavoriteShortcut[]
   tools: ToolsLibraryState
   settings: ExtensionSettings
   lastSessionBackup?: ActiveSessionBackup | null
@@ -91,7 +100,7 @@ export interface ExtensionMemorySummary {
   eligibleToSuspendCount: number
 }
 
-export type { ThemeMode, ToolCategory, ToolItem, ToolsLibraryState }
+export type { FavoriteShortcut, ThemeMode, ToolCategory, ToolItem, ToolsLibraryState }
 
 export const CHROME_GROUP_COLOR_HEX: Record<ChromeGroupColor, string> = {
   blue: '#2563eb',

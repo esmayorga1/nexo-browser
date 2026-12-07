@@ -13,23 +13,23 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  FolderPlus,
   Layers,
   Pin,
-  Plus,
   Users
 } from 'lucide-react'
 import {
+  DEFAULT_WORKSPACE_ID,
   GROUP_COLORS,
-  MAX_GROUPS_PER_WORKSPACE,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH
 } from '@shared/constants'
+import { filterFavoritesForWorkspace, resolveFavoriteTabMatches } from '@shared/favorites'
 import type { TabState } from '@shared/types'
 import { useBrowserStore } from '@renderer/store/useBrowserStore'
 import { ProfileSwitcher } from '@renderer/components/ProfileSwitcher'
 import { WorkspaceBar } from '@renderer/components/WorkspaceBar'
+import { FavoritesGrid } from '@renderer/components/FavoritesGrid'
 import {
   NEXO_TAB_DRAG_MIME,
   TabItem,
@@ -57,6 +57,7 @@ export function Sidebar(): JSX.Element | null {
   const setSidebarWidth = useBrowserStore((state) => state.setSidebarWidth)
   const openProfileModal = useBrowserStore((state) => state.openProfileModal)
   const openWorkspaceModal = useBrowserStore((state) => state.openWorkspaceModal)
+  const openHubModal = useBrowserStore((state) => state.openHubModal)
 
   const isSidebarOpen = snapshot?.isSidebarOpen ?? true
   const storeWidth = snapshot?.sidebarWidth ?? SIDEBAR_DEFAULT_WIDTH
@@ -70,14 +71,36 @@ export function Sidebar(): JSX.Element | null {
   const [isPinnedDropOver, setIsPinnedDropOver] = useState<boolean>(false)
   const [isNormalDropOver, setIsNormalDropOver] = useState<boolean>(false)
 
-  // Micro-formulario inline para crear una colección rápidamente
-  const [isCreatingGroup, setIsCreatingGroup] = useState<boolean>(false)
+  // Micro-formulario inline para crear una colección (invocado por comando Alt+G o Ctrl+K)
+  const isCreatingGroup = useBrowserStore((state) => state.isCreateCollectionOpen)
+  const setIsCreatingGroup = useBrowserStore((state) => state.setCreateCollectionOpen)
   const [newGroupName, setNewGroupName] = useState<string>('')
   const [newGroupColor, setNewGroupColor] = useState<string>(GROUP_COLORS[0])
   const [localGroupError, setLocalGroupError] = useState<string | null>(null)
   const [isHiddenTrayCollapsed, setIsHiddenTrayCollapsed] = useState<boolean>(false)
 
   const rafRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const key = event.key.toLowerCase()
+        if (key === 'g') {
+          event.preventDefault()
+          setLocalGroupError(null)
+          clearGroupActionError()
+          setIsCreatingGroup(true)
+          return
+        }
+        if (key === 'h') {
+          event.preventDefault()
+          void openHubModal('tools')
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [clearGroupActionError, setIsCreatingGroup, openHubModal])
 
   useEffect(() => {
     if (!isResizing) {
@@ -101,21 +124,44 @@ export function Sidebar(): JSX.Element | null {
   const hiddenGroups = groups.filter((group) => group.isHidden)
   const hiddenGroupIds = new Set(hiddenGroups.map((group) => group.id))
 
+  // Ocultar de la lista inferior las pestañas que ya viven en la cuadrícula 3×3 de Favoritos del espacio activo
+  const activeWorkspaceId = snapshot?.activeWorkspace.id ?? DEFAULT_WORKSPACE_ID
+  const workspaceFavorites = filterFavoritesForWorkspace(
+    snapshot?.favorites ?? [],
+    activeWorkspaceId
+  )
+  const { ownedTabIds: favoriteOwnedTabIds } = resolveFavoriteTabMatches(
+    workspaceFavorites,
+    tabs
+      .filter((tab) => !tab.isInternal)
+      .map((tab) => ({
+        id: tab.id,
+        url: tab.url,
+        pinned: tab.isPinned,
+        active: tab.id === activeTabId,
+        favoriteId: tab.favoriteId ?? null
+      }))
+  )
+
   const pinnedTabs = tabs
-    .filter((tab) => tab.isPinned)
+    .filter((tab) => tab.isPinned && !favoriteOwnedTabIds.has(tab.id))
     .sort((a, b) => a.order - b.order)
 
   const ungroupedTabs = tabs
-    .filter((tab) => !tab.isPinned && tab.groupId === null)
+    .filter((tab) => !tab.isPinned && tab.groupId === null && !favoriteOwnedTabIds.has(tab.id))
     .sort((a, b) => a.order - b.order)
 
   const visibleTabsCount = tabs.filter(
-    (tab) => tab.isPinned || tab.groupId === null || !hiddenGroupIds.has(tab.groupId)
+    (tab) =>
+      !favoriteOwnedTabIds.has(tab.id) &&
+      (tab.isPinned || tab.groupId === null || !hiddenGroupIds.has(tab.groupId))
   ).length
 
   const getGroupTabs = (groupId: string): TabState[] =>
     tabs
-      .filter((tab) => !tab.isPinned && tab.groupId === groupId)
+      .filter(
+        (tab) => !tab.isPinned && tab.groupId === groupId && !favoriteOwnedTabIds.has(tab.id)
+      )
       .sort((a, b) => a.order - b.order)
 
   const handleHideGroup = (groupId: string): void => {
@@ -146,7 +192,6 @@ export function Sidebar(): JSX.Element | null {
     }
   }
 
-  const canCreateGroup = groups.length < MAX_GROUPS_PER_WORKSPACE
   const draggedTab = draggingTabId
     ? tabs.find((tab) => tab.id === draggingTabId) ?? null
     : null
@@ -346,57 +391,16 @@ export function Sidebar(): JSX.Element | null {
       aria-label="Barra lateral de pestañas"
       className="nexo-chrome relative flex h-full shrink-0 flex-col border-r border-[#e2e5ec] bg-[#f6f8fc] dark:border-[#2a303d] dark:bg-[#141720]"
     >
-      {/* Cabecera compacta: barra de espacios de trabajo */}
-      <div className="border-b border-[#e2e5ec]/80 px-2.5 py-2 dark:border-[#2a303d]/80">
-        <WorkspaceBar />
-      </div>
+      {/* Cuadrícula 3×3 de Favoritos del espacio activo (siempre fija arriba, estilo Arc) */}
+      <FavoritesGrid
+        draggingExternalTabId={draggingTabId}
+        onExternalTabDropped={handleDragEndTab}
+      />
 
-      {/* Acciones rápidas: Nueva pestaña + Nueva colección */}
-      <div className="space-y-2 px-2.5 pt-2.5 pb-1.5">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void createTab()}
-            aria-label="Abrir nueva pestaña"
-            title="Nueva pestaña (Ctrl+T)"
-            className="flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-xl border border-[#dfe4ee] bg-[#ffffff] px-2.5 text-[12.5px] font-medium text-[#0f172a] shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-150 hover:border-[#c8d2e5] hover:bg-[#fcfdff] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] dark:border-[#282f3f] dark:bg-[#1c2130] dark:text-[#f3f4f6] dark:shadow-none dark:hover:border-[#374158] dark:hover:bg-[#23293b] dark:focus-visible:ring-[#3b82f6]"
-          >
-            <Plus
-              className="h-4 w-4 shrink-0 text-[#2563eb] dark:text-[#60a5fa]"
-              aria-hidden="true"
-            />
-            <span className="truncate">Nueva pestaña</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!canCreateGroup && !isCreatingGroup}
-            onClick={() => {
-              setLocalGroupError(null)
-              clearGroupActionError()
-              setIsCreatingGroup((prev) => !prev)
-            }}
-            aria-label="Crear colección de pestañas"
-            aria-expanded={isCreatingGroup}
-            title={
-              canCreateGroup
-                ? 'Crear nueva colección'
-                : `Límite máximo (${MAX_GROUPS_PER_WORKSPACE}) de colecciones alcanzado`
-            }
-            className={[
-              'flex h-8.5 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] dark:focus-visible:ring-[#3b82f6]',
-              isCreatingGroup
-                ? 'border-[#2563eb]/50 bg-[#eff4ff] text-[#1d4ed8] dark:border-[#3b82f6]/60 dark:bg-[#2563eb]/20 dark:text-[#93c5fd]'
-                : 'border-[#dfe4ee] bg-[#ffffff] text-[#475569] shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#c8d2e5] hover:text-[#0f172a] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#282f3f] dark:bg-[#1c2130] dark:text-[#cbd5e1] dark:shadow-none dark:hover:border-[#374158] dark:hover:text-[#f8fafc]'
-            ].join(' ')}
-          >
-            <FolderPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {localWidth >= 250 && <span>Colección</span>}
-          </button>
-        </div>
-
-        {/* Micro-formulario inline para crear una colección */}
-        {isCreatingGroup && (
+      {/* Micro-formulario inline para crear una colección (invocado solo por comando Alt+G o Ctrl+K) */}
+      {(isCreatingGroup || displayedGroupError) && (
+        <div className="space-y-2 px-2.5 pt-2 pb-1">
+          {isCreatingGroup && (
           <form
             onSubmit={(event) => void handleCreateGroupSubmit(event)}
             className="space-y-2 rounded-xl border border-[#dfe4ee] bg-[#ffffff] p-2.5 shadow-xs dark:border-[#2a303d] dark:bg-[#1c212c] dark:shadow-none"
@@ -466,8 +470,9 @@ export function Sidebar(): JSX.Element | null {
               </button>
             </div>
           </form>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Área desplazable con Fijadas, Colecciones visibles y Pestañas normales */}
       <div
@@ -685,6 +690,11 @@ export function Sidebar(): JSX.Element | null {
           )}
         </section>
       )}
+
+      {/* Barra inferior compacta de Espacios / flujos de trabajo (estilo Arc) */}
+      <div className="shrink-0 border-t border-[#e2e5ec]/80 bg-[#f2f4f9]/70 px-2.5 py-1.5 dark:border-[#2a303d]/80 dark:bg-[#11141d]/70">
+        <WorkspaceBar />
+      </div>
 
       {/* Pie: selector de perfil + contador y accesos rápidos */}
       <div className="flex flex-col gap-2 border-t border-[#e2e5ec]/80 px-2.5 pt-2 pb-2 dark:border-[#2a303d]/80">
