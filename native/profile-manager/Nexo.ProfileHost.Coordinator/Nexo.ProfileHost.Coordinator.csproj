@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Nexo.ProfileHost.Coordinator</AssemblyName>
+    <RootNamespace>Nexo.ProfileHost.Coordinator</RootNamespace>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Nexo.ProfileHost.Core\Nexo.ProfileHost.Core.csproj" />
+    <ProjectReference Include="..\Nexo.ProfileHost.Win32\Nexo.ProfileHost.Win32.csproj" />
+  </ItemGroup>
+</Project>
