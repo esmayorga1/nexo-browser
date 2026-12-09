@@ -53,7 +53,7 @@ export function createDefaultPersistedState(now = Date.now()): PersistedNexoExte
 }
 
 const SENSITIVE_SESSION_HOST_PATTERN =
-  /(^|\.)(chatgpt\.com|openai\.com|notion\.so|notion\.site|mail\.google\.com|outlook\.live\.com|outlook\.office\.com|outlook\.office365\.com|mail\.yahoo\.com|mail\.proton\.me|proton\.me|protonmail\.com|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|zoom\.us|web\.whatsapp\.com|discord\.com|app\.slack\.com|accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com)$/i
+  /(^|\.)(chatgpt\.com|openai\.com|notion\.com|notion\.so|notion\.site|sharepoint\.com|onedrive\.com|msftauth\.net|mail\.google\.com|outlook\.live\.com|outlook\.office\.com|outlook\.office365\.com|mail\.yahoo\.com|mail\.proton\.me|proton\.me|protonmail\.com|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|zoom\.us|web\.whatsapp\.com|discord\.com|app\.slack\.com|accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com)$/i
 
 const SENSITIVE_SESSION_PREFIX_PATTERN =
   /^(webmail|correo|mail|zimbra|roundcube|exchange|login|sso|auth|signin|oauth|id)\./i

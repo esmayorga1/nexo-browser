@@ -344,11 +344,19 @@ declare namespace chrome {
       cause: string
     }
 
+    interface CookieStore {
+      id: string
+      tabIds: number[]
+    }
+
+    function getAllCookieStores(): Promise<CookieStore[]>
+
     function getAll(details: {
       url?: string
       domain?: string
       storeId?: string
       session?: boolean
+      partitionKey?: CookiePartitionKey
     }): Promise<Cookie[]>
 
     function set(details: SetDetails): Promise<Cookie | null>

@@ -10,12 +10,12 @@ const DEFAULT_PERSISTED_SESSION_COOKIE_TTL_SECONDS = 14 * 24 * 60 * 60 // 14 dí
 const AUTH_DOMAIN_FAMILIES: ReadonlyArray<readonly string[]> = [
   ['chatgpt.com', 'openai.com', 'auth0.com'],
   ['google.com', 'googleapis.com', 'googleusercontent.com'],
-  ['microsoft.com', 'microsoftonline.com', 'live.com', 'office.com', 'office365.com', 'outlook.com'],
+  ['microsoft.com', 'microsoftonline.com', 'live.com', 'office.com', 'office365.com', 'outlook.com', 'sharepoint.com', 'onedrive.com'],
   ['proton.me', 'protonmail.com'],
   ['yahoo.com', 'ymail.com'],
   ['icloud.com', 'apple.com'],
   ['zoho.com', 'zoho.eu'],
-  ['notion.so', 'notion.site']
+  ['notion.com', 'notion.so', 'notion.site']
 ]
 
 /**

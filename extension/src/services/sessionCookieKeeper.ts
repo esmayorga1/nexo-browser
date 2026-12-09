@@ -4,15 +4,26 @@ export const SESSION_COOKIE_PERSIST_TTL_SECONDS = 14 * 24 * 60 * 60 // 14 días
 
 /**
  * Familias de dominios de autenticación / SSO asociadas a servicios frecuentes
- * (ChatGPT/OpenAI, Notion, Google/Gmail, Microsoft/Outlook/Office 365, etc.).
- * Permite conservar cookies de sesión emitidas por sus subdominios de inicio de sesión
- * dentro del almacén nativo cifrado de cookies de Chrome para el mismo perfil.
+ * (ChatGPT/OpenAI, Notion .com/.so, Google/Gmail/YouTube, Microsoft/Outlook/OneDrive/SharePoint, etc.).
  */
 const AUTH_DOMAIN_FAMILIES: ReadonlyArray<readonly string[]> = [
   ['chatgpt.com', 'openai.com', 'auth0.com'],
-  ['notion.so', 'notion.site'],
+  ['notion.com', 'notion.so', 'notion.site'],
   ['google.com', 'googleapis.com', 'googleusercontent.com', 'youtube.com'],
-  ['microsoft.com', 'microsoftonline.com', 'live.com', 'office.com', 'office365.com', 'outlook.com'],
+  [
+    'microsoft.com',
+    'microsoftonline.com',
+    'live.com',
+    'live.net',
+    'office.com',
+    'office.net',
+    'office365.com',
+    'outlook.com',
+    'sharepoint.com',
+    'onedrive.com',
+    'msauth.net',
+    'msftauth.net'
+  ],
   ['proton.me', 'protonmail.com'],
   ['yahoo.com', 'ymail.com'],
   ['icloud.com', 'apple.com'],
@@ -46,8 +57,7 @@ export function extractRegistrableDomain(hostname: string): string {
 }
 
 /**
- * Construye el conjunto de dominios raíz (más sus familias SSO) cuyas cookies de sesión
- * efímeras (`session: true`) se convertirán a persistentes dentro del mismo perfil de Chrome.
+ * Construye el conjunto de dominios raíz (más sus familias SSO) para utilidades y pruebas.
  */
 export function collectSessionKeeperDomains(urls: readonly string[]): Set<string> {
   const domains = new Set<string>()
@@ -93,16 +103,24 @@ export function doesChromeCookieMatchDomains(
 
 /**
  * Construye de forma segura el payload para chrome.cookies.set convirtiendo únicamente
- * cookies efímeras de sesión (`session === true`) del perfil normal (`storeId === '0'`)
- * en cookies persistentes, respetando httpOnly, secure, sameSite, partitionKey y prefijos __Host- / __Secure-.
+ * cookies efímeras de sesión (`session === true`) en cookies persistentes dentro del
+ * mismo almacén nativo cifrado de Chrome, respetando httpOnly, secure, sameSite,
+ * partitionKey (CHIPS) y prefijos estrictos __Host- / __Secure-.
  */
 export function buildPersistentChromeCookieDetails(
   cookie: chrome.cookies.Cookie,
-  expirationDateSeconds: number
+  expirationDateSeconds: number,
+  allowedStoreIds?: ReadonlySet<string>
 ): chrome.cookies.SetDetails | null {
-  // Nunca tocar cookies ya persistentes ni ventanas Incógnito
   if (!cookie.session) return null
-  if (cookie.storeId && cookie.storeId !== '0') return null
+
+  const storeId = cookie.storeId || '0'
+  if (allowedStoreIds) {
+    if (!allowedStoreIds.has(storeId)) return null
+  } else if (storeId !== '0') {
+    // Comportamiento seguro por defecto cuando no se suministran tiendas explícitas: evitar Incógnito
+    return null
+  }
 
   const rawDomain = cookie.domain?.trim()
   if (!rawDomain) return null
@@ -112,7 +130,9 @@ export function buildPersistentChromeCookieDetails(
 
   const isHostPrefix = cookie.name.startsWith('__Host-')
   const isSecurePrefix = cookie.name.startsWith('__Secure-')
-  const mustBeSecure = Boolean(cookie.secure) || isHostPrefix || isSecurePrefix
+  const isNoRestriction = cookie.sameSite === 'no_restriction'
+  // En Chromium, __Host-, __Secure- y SameSite=None (no_restriction) exigen secure=true y https://
+  const mustBeSecure = Boolean(cookie.secure) || isHostPrefix || isSecurePrefix || isNoRestriction
   const protocol = mustBeSecure ? 'https:' : 'http:'
   const cookiePath = isHostPrefix
     ? '/'
@@ -128,7 +148,7 @@ export function buildPersistentChromeCookieDetails(
     secure: mustBeSecure,
     httpOnly: Boolean(cookie.httpOnly),
     expirationDate: expirationDateSeconds,
-    storeId: cookie.storeId || '0'
+    storeId
   }
 
   // RFC 6265bis: cookies hostOnly o con prefijo __Host- NO pueden especificar `domain`
@@ -140,7 +160,7 @@ export function buildPersistentChromeCookieDetails(
     details.sameSite = cookie.sameSite
   }
 
-  if (cookie.partitionKey) {
+  if (cookie.partitionKey && cookie.partitionKey.topLevelSite) {
     details.partitionKey = cookie.partitionKey
   }
 
@@ -148,46 +168,136 @@ export function buildPersistentChromeCookieDetails(
 }
 
 /**
- * Convierte a persistentes las cookies efímeras (`session: true`) de los dominios abiertos
- * o fijados en Favoritos dentro del perfil actual de Chrome (tienda normal `storeId: '0'`).
- * No almacena ni exporta valores de cookies fuera del almacén nativo de Chrome.
+ * Resuelve los storeId de cookies que pertenecen únicamente a ventanas normales
+ * (jamás a ventanas Incógnito) en el perfil actual de Chrome.
  */
-export async function persistSessionCookiesForUrls(
-  urls: readonly string[],
-  nowSeconds = Math.floor(Date.now() / 1000)
-): Promise<number> {
-  if (typeof chrome === 'undefined' || !chrome.cookies?.getAll || !chrome.cookies?.set) {
-    return 0
+export async function resolveNormalCookieStoreIds(): Promise<Set<string>> {
+  const normalStores = new Set<string>()
+  if (typeof chrome === 'undefined' || !chrome.cookies) {
+    return normalStores
   }
 
-  const targetDomains = collectSessionKeeperDomains(urls)
-  if (targetDomains.size === 0) {
-    return 0
-  }
-
-  let updatedCount = 0
   try {
-    const sessionCookies = await chrome.cookies.getAll({
-      storeId: '0',
-      session: true
-    })
-    const expirationDate = nowSeconds + SESSION_COOKIE_PERSIST_TTL_SECONDS
+    const [stores, allTabs] = await Promise.all([
+      chrome.cookies.getAllCookieStores ? chrome.cookies.getAllCookieStores() : Promise.resolve([]),
+      chrome.tabs?.query ? chrome.tabs.query({}) : Promise.resolve([])
+    ])
 
-    for (const cookie of sessionCookies) {
-      if (!cookie.session) continue
-      if (!doesChromeCookieMatchDomains(cookie.domain, targetDomains)) continue
-      const details = buildPersistentChromeCookieDetails(cookie, expirationDate)
-      if (!details) continue
-      try {
-        const res = await chrome.cookies.set(details)
-        if (res) updatedCount += 1
-      } catch {
-        // Ignorar cookies individuales con restricciones especiales del navegador
+    const incognitoTabIds = new Set<number>()
+    for (const tab of allTabs) {
+      if (tab.incognito && typeof tab.id === 'number') {
+        incognitoTabIds.add(tab.id)
+      }
+    }
+
+    for (const store of stores) {
+      const hasIncognitoTab = store.tabIds.some((id) => incognitoTabIds.has(id))
+      if (!hasIncognitoTab) {
+        normalStores.add(store.id)
       }
     }
   } catch {
-    // No interrumpir el Service Worker ante errores transitorios de Chrome
+    // Respaldo seguro
   }
 
-  return updatedCount
+  if (normalStores.size === 0) {
+    normalStores.add('0')
+  }
+  return normalStores
+}
+
+/**
+ * Convierte a persistentes TODAS las cookies efímeras (`session: true`) de las tiendas
+ * normales (no-incógnito) del perfil actual — cubriendo ChatGPT, Notion (.com/.so),
+ * OneDrive/SharePoint, Outlook/Office 365, Gmail y cualquier portal SSO/ADFS corporativo
+ * sin almacenar valores fuera del almacén nativo cifrado de Chrome.
+ */
+export async function persistAllNormalSessionCookies(
+  nowSeconds = Math.floor(Date.now() / 1000)
+): Promise<{ updated: number; failed: number }> {
+  if (typeof chrome === 'undefined' || !chrome.cookies?.getAll || !chrome.cookies?.set) {
+    return { updated: 0, failed: 0 }
+  }
+
+  const normalStores = await resolveNormalCookieStoreIds()
+  const expirationDate = nowSeconds + SESSION_COOKIE_PERSIST_TTL_SECONDS
+  let updated = 0
+  let failed = 0
+
+  for (const storeId of normalStores) {
+    const collected = new Map<string, chrome.cookies.Cookie>()
+
+    // 1. Cookies no particionadas de sesión
+    try {
+      const regular = await chrome.cookies.getAll({ storeId, session: true })
+      for (const c of regular) {
+        const key = `${c.storeId}|${c.domain}|${c.path}|${c.name}|`
+        collected.set(key, c)
+      }
+    } catch {
+      // Continuar
+    }
+
+    // 2. Cookies particionadas (CHIPS, Chrome 119+) de sesión
+    try {
+      const partitioned = await chrome.cookies.getAll({
+        storeId,
+        session: true,
+        partitionKey: {}
+      })
+      for (const c of partitioned) {
+        const pKey = c.partitionKey?.topLevelSite ?? ''
+        const key = `${c.storeId}|${c.domain}|${c.path}|${c.name}|${pKey}`
+        collected.set(key, c)
+      }
+    } catch {
+      // Versiones anteriores de Chromium pueden no aceptar partitionKey: {}
+    }
+
+    for (const cookie of collected.values()) {
+      const details = buildPersistentChromeCookieDetails(cookie, expirationDate, normalStores)
+      if (!details) continue
+      try {
+        const res = await chrome.cookies.set(details)
+        if (res) {
+          updated += 1
+        } else {
+          failed += 1
+        }
+      } catch {
+        failed += 1
+      }
+    }
+  }
+
+  return { updated, failed }
+}
+
+/**
+ * Convierte de inmediato una sola cookie efímera recién creada/actualizada en persistente
+ * si pertenece a una tienda de cookies normal (no-incógnito).
+ */
+export async function persistSingleSessionCookie(
+  cookie: chrome.cookies.Cookie,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !chrome.cookies?.set) {
+    return false
+  }
+  if (!cookie.session) return false
+
+  const normalStores = await resolveNormalCookieStoreIds()
+  const details = buildPersistentChromeCookieDetails(
+    cookie,
+    nowSeconds + SESSION_COOKIE_PERSIST_TTL_SECONDS,
+    normalStores
+  )
+  if (!details) return false
+
+  try {
+    const res = await chrome.cookies.set(details)
+    return Boolean(res)
+  } catch {
+    return false
+  }
 }

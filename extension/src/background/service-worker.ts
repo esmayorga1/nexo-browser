@@ -6,7 +6,10 @@ import {
   queryBestNormalWindowState,
   restoreSessionBackupTabs
 } from '../services/chromeTabsBridge'
-import { persistSessionCookiesForUrls } from '../services/sessionCookieKeeper'
+import {
+  persistAllNormalSessionCookies,
+  persistSingleSessionCookie
+} from '../services/sessionCookieKeeper'
 import { isSensitiveSessionUrl } from '../services/workspacesAndCollections'
 import { createProfileManagerService } from './profileManagerBridge'
 import type {
@@ -27,6 +30,7 @@ let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
 let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
 let sessionCookieSyncTimer: ReturnType<typeof setTimeout> | null = null
 let isRestoringStartupSession = false
+let startupRestoreInFlight = false
 const recentPersistedCookies = new Map<string, number>()
 
 function broadcastToOpenPanels(message: unknown): void {
@@ -139,9 +143,9 @@ function scheduleSessionBackup(): void {
 }
 
 /**
- * Convierte a persistentes las cookies efímeras (`session: true`) de ChatGPT, Notion,
- * correos web y demás pestañas abiertas/Favoritos dentro del almacén nativo cifrado
- * de este perfil de Chrome para que no se cierren las sesiones al pulsar la X.
+ * Convierte a persistentes TODAS las cookies efímeras (`session: true`) del perfil normal
+ * (ChatGPT, Notion .com/.so, OneDrive/SharePoint, Outlook, Gmail y cualquier SSO corporativo)
+ * dentro del almacén nativo cifrado de Chrome para que sobrevivan al cierre con la X.
  */
 async function syncSessionCookiesForActiveProfile(): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.cookies) return
@@ -149,40 +153,22 @@ async function syncSessionCookiesForActiveProfile(): Promise<void> {
     const state = await loadPersistedExtensionState()
     if (state.settings.keepSessionsAcrossRestart === false) return
 
-    const urls = new Set<string>()
-    const rawTabs = await chrome.tabs.query({})
-    for (const tab of rawTabs) {
-      if (tab.incognito) continue
-      const u = (tab.url || tab.pendingUrl || '').trim()
-      if (isAllowedRemoteUrl(u)) {
-        urls.add(u)
-      }
-    }
-
-    for (const fav of state.favorites ?? []) {
-      if (isAllowedRemoteUrl(fav.url)) {
-        urls.add(fav.url)
-      }
-    }
-
-    if (state.lastSessionBackup) {
-      for (const pinned of state.lastSessionBackup.pinnedTabs) {
-        if (isAllowedRemoteUrl(pinned.url)) urls.add(pinned.url)
-      }
-      for (const saved of state.lastSessionBackup.tabs) {
-        if (isAllowedRemoteUrl(saved.url)) urls.add(saved.url)
-      }
-    }
-
-    if (urls.size > 0) {
-      await persistSessionCookiesForUrls([...urls])
+    const result = await persistAllNormalSessionCookies()
+    if (chrome.storage?.session && (result.updated > 0 || result.failed > 0)) {
+      await chrome.storage.session.set({
+        nexo_persisted_cookies_stats_v1: {
+          updated: result.updated,
+          failed: result.failed,
+          lastSyncAt: Date.now()
+        }
+      })
     }
   } catch {
     // Nunca interrumpir el service worker ante errores transitorios
   }
 }
 
-function scheduleSessionCookieSync(delayMs = 800): void {
+function scheduleSessionCookieSync(delayMs = 350): void {
   if (sessionCookieSyncTimer !== null) {
     clearTimeout(sessionCookieSyncTimer)
   }
@@ -198,9 +184,10 @@ function scheduleSessionCookieSync(delayMs = 800): void {
  * y la última pestaña activa del respaldo. Se ejecuta como máximo 1 vez por arranque de Chrome.
  */
 async function tryAutoRestoreSessionOnStartup(): Promise<void> {
-  if (isRestoringStartupSession) return
+  if (isRestoringStartupSession || startupRestoreInFlight) return
   if (!chrome.storage?.session) return
 
+  startupRestoreInFlight = true
   try {
     const marker = await chrome.storage.session.get<Record<string, unknown>>(
       STARTUP_RESTORE_SESSION_KEY
@@ -208,18 +195,24 @@ async function tryAutoRestoreSessionOnStartup(): Promise<void> {
     if (marker[STARTUP_RESTORE_SESSION_KEY] === true) {
       return
     }
-    await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
 
     const state = await loadPersistedExtensionState()
     if (state.settings.autoRestoreSessionOnStartup === false || !state.lastSessionBackup) {
+      await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
       return
     }
 
-    // Dar margen breve a Chrome para terminar de restaurar pestañas nativas si tenía "Al iniciar" activo
+    // Dar margen breve a Chrome para crear su ventana inicial y restaurar pestañas nativas si corresponde
     await new Promise((resolve) => setTimeout(resolve, 650))
 
     const { windowId, tabs } = await queryBestNormalWindowState()
-    if (windowId === null) return
+    if (windowId === null) {
+      // Aún no existe ventana normal abierta: NO marcar como hecho para que windows.onCreated lo intente
+      return
+    }
+
+    await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
+
     if (!hasRecoverableSessionMismatch(tabs, state.lastSessionBackup)) {
       return
     }
@@ -232,6 +225,8 @@ async function tryAutoRestoreSessionOnStartup(): Promise<void> {
     }
   } catch {
     isRestoringStartupSession = false
+  } finally {
+    startupRestoreInFlight = false
   }
 }
 
@@ -523,23 +518,31 @@ if (chrome.windows) {
   })
 }
 
-// Persistir automáticamente cookies de sesión nuevas (ChatGPT, Notion, correo, SSO) dentro del mismo perfil
+// Persistir DE INMEDIATO cualquier cookie de sesión nueva (ChatGPT, Notion, correo, SSO) dentro del mismo perfil
 if (chrome.cookies?.onChanged) {
   chrome.cookies.onChanged.addListener((changeInfo) => {
     if (changeInfo.removed) return
     const cookie = changeInfo.cookie
-    if (!cookie.session || (cookie.storeId && cookie.storeId !== '0')) return
+    if (!cookie.session) return
 
-    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}`
+    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}`
     const now = Date.now()
     const last = recentPersistedCookies.get(key)
-    if (last && now - last < 30_000) return
+    if (last && now - last < 15_000) return
     recentPersistedCookies.set(key, now)
-    if (recentPersistedCookies.size > 400) {
+    if (recentPersistedCookies.size > 600) {
       recentPersistedCookies.clear()
     }
 
-    scheduleSessionCookieSync(600)
+    void (async () => {
+      try {
+        const state = await loadPersistedExtensionState()
+        if (state.settings.keepSessionsAcrossRestart === false) return
+        await persistSingleSessionCookie(cookie)
+      } catch {
+        // Ignorar errores transitorios
+      }
+    })()
   })
 }
 
