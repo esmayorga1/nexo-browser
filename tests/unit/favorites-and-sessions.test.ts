@@ -23,6 +23,11 @@ import {
   buildActiveSessionBackup,
   importFullExtensionBackupFromJson
 } from '../../extension/src/services/fullBackup'
+import {
+  buildPersistentChromeCookieDetails,
+  collectSessionKeeperDomains,
+  doesChromeCookieMatchDomains
+} from '../../extension/src/services/sessionCookieKeeper'
 import { createDefaultToolsLibrary } from '../../extension/src/services/toolsLibrary'
 import {
   createDefaultPersistedState,
@@ -383,5 +388,102 @@ describe('Protección de sesiones de correo y auto-restauración en Extensión M
     expect(backup?.activeTabUrl).toBe('https://sigac.igac.gov.co/')
     expect(backup?.pinnedTabs).toHaveLength(1)
     expect(backup?.tabs).toHaveLength(1)
+  })
+
+  it('persiste cookies de sesión para ChatGPT, Notion y correos respetando __Host-, __Secure- y excluyendo Incógnito', () => {
+    expect(isSensitiveSessionUrl('https://chatgpt.com/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://www.notion.so/my-workspace')).toBe(true)
+
+    const domains = collectSessionKeeperDomains([
+      'https://chatgpt.com/c/123',
+      'https://www.notion.so/inicio',
+      'https://outlook.office.com/mail/'
+    ])
+    expect(doesChromeCookieMatchDomains('.chatgpt.com', domains)).toBe(true)
+    expect(doesChromeCookieMatchDomains('auth.openai.com', domains)).toBe(true)
+    expect(doesChromeCookieMatchDomains('.notion.so', domains)).toBe(true)
+    expect(doesChromeCookieMatchDomains('.login.microsoftonline.com', domains)).toBe(true)
+    expect(doesChromeCookieMatchDomains('unrelated-site.org', domains)).toBe(false)
+
+    // Cookie __Secure- de ChatGPT (session: true) -> se vuelve persistente conservando atributos
+    const chatgptDetails = buildPersistentChromeCookieDetails(
+      {
+        name: '__Secure-next-auth.session-token',
+        value: 'tok_xyz',
+        domain: 'chatgpt.com',
+        hostOnly: true,
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'lax',
+        session: true,
+        storeId: '0'
+      },
+      2_000_000
+    )
+    expect(chatgptDetails).not.toBeNull()
+    expect(chatgptDetails?.url).toBe('https://chatgpt.com/')
+    expect(chatgptDetails?.domain).toBeUndefined()
+    expect(chatgptDetails?.secure).toBe(true)
+    expect(chatgptDetails?.httpOnly).toBe(true)
+    expect(chatgptDetails?.expirationDate).toBe(2_000_000)
+
+    // Cookie __Host- exige omitir domain y usar path "/" + https
+    const hostPrefixDetails = buildPersistentChromeCookieDetails(
+      {
+        name: '__Host-session',
+        value: 'abc',
+        domain: 'www.notion.so',
+        hostOnly: false,
+        path: '/app',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'strict',
+        session: true,
+        storeId: '0'
+      },
+      2_000_000
+    )
+    expect(hostPrefixDetails?.domain).toBeUndefined()
+    expect(hostPrefixDetails?.path).toBe('/')
+    expect(hostPrefixDetails?.url).toBe('https://www.notion.so/')
+
+    // Cookies de Incógnito (storeId !== '0') y cookies ya persistentes (session: false) se ignoran
+    expect(
+      buildPersistentChromeCookieDetails(
+        {
+          name: 'token_v2',
+          value: 'secret',
+          domain: '.notion.so',
+          hostOnly: false,
+          path: '/',
+          secure: true,
+          httpOnly: true,
+          sameSite: 'lax',
+          session: true,
+          storeId: '1'
+        },
+        2_000_000
+      )
+    ).toBeNull()
+
+    expect(
+      buildPersistentChromeCookieDetails(
+        {
+          name: 'SID',
+          value: 'yt',
+          domain: '.youtube.com',
+          hostOnly: false,
+          path: '/',
+          secure: true,
+          httpOnly: true,
+          sameSite: 'lax',
+          session: false,
+          expirationDate: 9_999_999,
+          storeId: '0'
+        },
+        2_000_000
+      )
+    ).toBeNull()
   })
 })

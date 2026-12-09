@@ -114,7 +114,8 @@ export const nexoFullBackupSchema = z.object({
     .object({
       theme: z.enum(['light', 'dark']).default('light'),
       autoSuspendMinutes: z.number().int().min(0).max(1440).default(0),
-      autoRestoreSessionOnStartup: z.boolean().optional().default(true)
+      autoRestoreSessionOnStartup: z.boolean().optional().default(true),
+      keepSessionsAcrossRestart: z.boolean().optional().default(true)
     })
     .optional(),
   lastSessionBackup: activeSessionBackupSchema.nullable().optional()
@@ -402,7 +403,8 @@ export function importFullExtensionBackupFromJson(
     settings: {
       theme: data.settings?.theme ?? 'light',
       autoSuspendMinutes: data.settings?.autoSuspendMinutes ?? 0,
-      autoRestoreSessionOnStartup: data.settings?.autoRestoreSessionOnStartup !== false
+      autoRestoreSessionOnStartup: data.settings?.autoRestoreSessionOnStartup !== false,
+      keepSessionsAcrossRestart: data.settings?.keepSessionsAcrossRestart !== false
     },
     lastSessionBackup: safeSessionBackup
   }

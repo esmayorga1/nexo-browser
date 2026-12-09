@@ -6,6 +6,7 @@ import {
   queryBestNormalWindowState,
   restoreSessionBackupTabs
 } from '../services/chromeTabsBridge'
+import { persistSessionCookiesForUrls } from '../services/sessionCookieKeeper'
 import { isSensitiveSessionUrl } from '../services/workspacesAndCollections'
 import { createProfileManagerService } from './profileManagerBridge'
 import type {
@@ -24,7 +25,9 @@ const MAX_STORED_THUMBNAILS = 24
 const openPanelsByWindow = new Map<number, chrome.runtime.Port>()
 let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
 let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
+let sessionCookieSyncTimer: ReturnType<typeof setTimeout> | null = null
 let isRestoringStartupSession = false
+const recentPersistedCookies = new Map<string, number>()
 
 function broadcastToOpenPanels(message: unknown): void {
   for (const [winId, port] of openPanelsByWindow.entries()) {
@@ -133,6 +136,60 @@ function scheduleSessionBackup(): void {
     sessionBackupTimer = null
     void captureActiveSessionBackup()
   }, 1000)
+}
+
+/**
+ * Convierte a persistentes las cookies efímeras (`session: true`) de ChatGPT, Notion,
+ * correos web y demás pestañas abiertas/Favoritos dentro del almacén nativo cifrado
+ * de este perfil de Chrome para que no se cierren las sesiones al pulsar la X.
+ */
+async function syncSessionCookiesForActiveProfile(): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.cookies) return
+  try {
+    const state = await loadPersistedExtensionState()
+    if (state.settings.keepSessionsAcrossRestart === false) return
+
+    const urls = new Set<string>()
+    const rawTabs = await chrome.tabs.query({})
+    for (const tab of rawTabs) {
+      if (tab.incognito) continue
+      const u = (tab.url || tab.pendingUrl || '').trim()
+      if (isAllowedRemoteUrl(u)) {
+        urls.add(u)
+      }
+    }
+
+    for (const fav of state.favorites ?? []) {
+      if (isAllowedRemoteUrl(fav.url)) {
+        urls.add(fav.url)
+      }
+    }
+
+    if (state.lastSessionBackup) {
+      for (const pinned of state.lastSessionBackup.pinnedTabs) {
+        if (isAllowedRemoteUrl(pinned.url)) urls.add(pinned.url)
+      }
+      for (const saved of state.lastSessionBackup.tabs) {
+        if (isAllowedRemoteUrl(saved.url)) urls.add(saved.url)
+      }
+    }
+
+    if (urls.size > 0) {
+      await persistSessionCookiesForUrls([...urls])
+    }
+  } catch {
+    // Nunca interrumpir el service worker ante errores transitorios
+  }
+}
+
+function scheduleSessionCookieSync(delayMs = 800): void {
+  if (sessionCookieSyncTimer !== null) {
+    clearTimeout(sessionCookieSyncTimer)
+  }
+  sessionCookieSyncTimer = setTimeout(() => {
+    sessionCookieSyncTimer = null
+    void syncSessionCookiesForActiveProfile()
+  }, delayMs)
 }
 
 /**
@@ -434,6 +491,57 @@ ensureAutoSuspendAlarm()
 ensureContextMenu()
 profileManager.initialize()
 void tryAutoRestoreSessionOnStartup()
+scheduleSessionCookieSync(1200)
+
+// Detectar cierre de todas las ventanas del perfil con la X (incluso si Chrome sigue en segundo plano)
+if (chrome.windows) {
+  chrome.windows.onRemoved?.addListener(() => {
+    void (async () => {
+      try {
+        const remaining = await chrome.windows.getAll({ windowTypes: ['normal'] })
+        if (remaining.length === 0 && chrome.storage?.session) {
+          await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: false })
+        }
+      } catch {
+        // Ignorar errores transitorios
+      }
+    })()
+  })
+
+  chrome.windows.onCreated?.addListener((win) => {
+    if (win.type && win.type !== 'normal') return
+    void (async () => {
+      try {
+        const normalWindows = await chrome.windows.getAll({ windowTypes: ['normal'] })
+        if (normalWindows.length === 1) {
+          await tryAutoRestoreSessionOnStartup()
+        }
+      } catch {
+        // Ignorar errores transitorios
+      }
+    })()
+  })
+}
+
+// Persistir automáticamente cookies de sesión nuevas (ChatGPT, Notion, correo, SSO) dentro del mismo perfil
+if (chrome.cookies?.onChanged) {
+  chrome.cookies.onChanged.addListener((changeInfo) => {
+    if (changeInfo.removed) return
+    const cookie = changeInfo.cookie
+    if (!cookie.session || (cookie.storeId && cookie.storeId !== '0')) return
+
+    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}`
+    const now = Date.now()
+    const last = recentPersistedCookies.get(key)
+    if (last && now - last < 30_000) return
+    recentPersistedCookies.set(key, now)
+    if (recentPersistedCookies.size > 400) {
+      recentPersistedCookies.clear()
+    }
+
+    scheduleSessionCookieSync(600)
+  })
+}
 
 chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
   const message = rawMessage as {
@@ -497,8 +605,13 @@ chrome.tabs.onCreated.addListener(() => {
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.active) {
-    scheduleThumbnailCapture(tab.windowId, tabId, 450)
+  if (changeInfo.status === 'complete') {
+    if (tab.active) {
+      scheduleThumbnailCapture(tab.windowId, tabId, 450)
+    }
+    if (!tab.incognito && isAllowedRemoteUrl(tab.url ?? '')) {
+      scheduleSessionCookieSync(900)
+    }
   }
   if ('url' in changeInfo || 'pinned' in changeInfo || 'groupId' in changeInfo || 'title' in changeInfo) {
     scheduleSessionBackup()
@@ -545,5 +658,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AUTO_SUSPEND_ALARM) {
     void runAutoSuspendSweep()
     void captureActiveSessionBackup()
+    void syncSessionCookiesForActiveProfile()
   }
 })

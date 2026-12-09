@@ -36,6 +36,9 @@ export function BackupSessionModal(): JSX.Element | null {
   const setAutoRestoreSessionOnStartup = useNexoExtensionStore(
     (s) => s.setAutoRestoreSessionOnStartup
   )
+  const setKeepSessionsAcrossRestart = useNexoExtensionStore(
+    (s) => s.setKeepSessionsAcrossRestart
+  )
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -126,6 +129,16 @@ export function BackupSessionModal(): JSX.Element | null {
                 type="checkbox"
                 checked={persisted.settings.autoRestoreSessionOnStartup !== false}
                 onChange={(e) => void setAutoRestoreSessionOnStartup(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#2563eb]"
+              />
+            </label>
+
+            <label className="mt-1.5 flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[#e2e5ec] bg-white px-2 py-1.5 text-[11px] text-[#334155] dark:border-[#242936] dark:bg-[#161a24] dark:text-[#e2e8f0]">
+              <span>Conservar sesiones abiertas (ChatGPT, Notion, correo) al cerrar con la X</span>
+              <input
+                type="checkbox"
+                checked={persisted.settings.keepSessionsAcrossRestart !== false}
+                onChange={(e) => void setKeepSessionsAcrossRestart(e.target.checked)}
                 className="h-3.5 w-3.5 accent-[#2563eb]"
               />
             </label>

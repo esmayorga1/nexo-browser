@@ -160,6 +160,7 @@ declare namespace chrome {
       id?: number
       index: number
       windowId: number
+      incognito?: boolean
       active: boolean
       pinned: boolean
       discarded?: boolean
@@ -297,6 +298,64 @@ declare namespace chrome {
     const onMoved: {
       addListener(callback: (group: TabGroup) => void): void
       removeListener(callback: (group: TabGroup) => void): void
+    }
+  }
+
+  namespace cookies {
+    type SameSiteStatus = 'no_restriction' | 'lax' | 'strict' | 'unspecified'
+
+    interface CookiePartitionKey {
+      topLevelSite?: string
+      hasCrossSiteAncestor?: boolean
+    }
+
+    interface Cookie {
+      name: string
+      value: string
+      domain: string
+      hostOnly: boolean
+      path: string
+      secure: boolean
+      httpOnly: boolean
+      sameSite: SameSiteStatus
+      session: boolean
+      expirationDate?: number
+      storeId: string
+      partitionKey?: CookiePartitionKey
+    }
+
+    interface SetDetails {
+      url: string
+      name?: string
+      value?: string
+      domain?: string
+      path?: string
+      secure?: boolean
+      httpOnly?: boolean
+      sameSite?: SameSiteStatus
+      expirationDate?: number
+      storeId?: string
+      partitionKey?: CookiePartitionKey
+    }
+
+    interface CookieChangeInfo {
+      removed: boolean
+      cookie: Cookie
+      cause: string
+    }
+
+    function getAll(details: {
+      url?: string
+      domain?: string
+      storeId?: string
+      session?: boolean
+    }): Promise<Cookie[]>
+
+    function set(details: SetDetails): Promise<Cookie | null>
+
+    const onChanged: {
+      addListener(callback: (changeInfo: CookieChangeInfo) => void): void
+      removeListener(callback: (changeInfo: CookieChangeInfo) => void): void
     }
   }
 

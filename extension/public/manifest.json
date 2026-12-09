@@ -28,6 +28,7 @@
     "storage",
     "alarms",
     "contextMenus",
+    "cookies",
     "nativeMessaging"
   ],
   "host_permissions": [

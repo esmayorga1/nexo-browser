@@ -8,6 +8,7 @@ const DEFAULT_PERSISTED_SESSION_COOKIE_TTL_SECONDS = 14 * 24 * 60 * 60 // 14 dí
  * (p. ej. accounts.google.com para Gmail o login.microsoftonline.com para Outlook/Office 365).
  */
 const AUTH_DOMAIN_FAMILIES: ReadonlyArray<readonly string[]> = [
+  ['chatgpt.com', 'openai.com', 'auth0.com'],
   ['google.com', 'googleapis.com', 'googleusercontent.com'],
   ['microsoft.com', 'microsoftonline.com', 'live.com', 'office.com', 'office365.com', 'outlook.com'],
   ['proton.me', 'protonmail.com'],

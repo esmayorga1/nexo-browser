@@ -114,6 +114,7 @@ interface NexoExtensionStore {
   openStartupSettings: () => Promise<void>
   openSiteDataSettings: () => Promise<void>
   setAutoRestoreSessionOnStartup: (enabled: boolean) => Promise<void>
+  setKeepSessionsAcrossRestart: (enabled: boolean) => Promise<void>
   saveCurrentSessionBackupNow: () => Promise<boolean>
   restoreLastSessionBackup: () => Promise<boolean>
   exportFullBackupJson: () => string
@@ -566,6 +567,22 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
         enabled
           ? 'Restauración automática activada: si Chrome se cierra por error, tus pestañas se reabrirán solas.'
           : 'Restauración automática desactivada (puedes restaurar manualmente desde Respaldo).'
+      )
+    },
+    setKeepSessionsAcrossRestart: async (enabled) => {
+      const { persisted } = get()
+      await commitPersisted({
+        ...persisted,
+        settings: {
+          ...persisted.settings,
+          keepSessionsAcrossRestart: enabled
+        }
+      })
+      showFeedback(
+        'info',
+        enabled
+          ? 'Protección de sesiones activada: ChatGPT, Notion y correos se conservarán al cerrar con la X.'
+          : 'Protección de cookies de sesión desactivada.'
       )
     },
     saveCurrentSessionBackupNow: async () => {

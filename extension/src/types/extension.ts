@@ -50,6 +50,7 @@ export interface ExtensionSettings {
   theme: ThemeMode
   autoSuspendMinutes: number
   autoRestoreSessionOnStartup?: boolean
+  keepSessionsAcrossRestart?: boolean
 }
 
 export interface ActiveSessionBackup {
