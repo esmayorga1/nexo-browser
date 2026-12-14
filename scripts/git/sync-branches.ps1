@@ -10,10 +10,10 @@ $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
 
-function Invoke-Git([string[]]$Args) {
-    & git -C $repoRoot @Args
+function Invoke-Git([string[]]$GitArgs) {
+    & git -C $repoRoot @GitArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "Error ejecutando: git $($Args -join ' ')"
+        throw "Error ejecutando: git $($GitArgs -join ' ')"
     }
 }
 
