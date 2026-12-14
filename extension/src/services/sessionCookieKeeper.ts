@@ -206,6 +206,39 @@ export async function resolveNormalCookieStoreIds(): Promise<Set<string>> {
   return normalStores
 }
 
+export async function setPersistentCookieWithFallback(
+  cookie: chrome.cookies.Cookie,
+  expirationDateSeconds: number,
+  allowedStoreIds: ReadonlySet<string>
+): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !chrome.cookies?.set) {
+    return false
+  }
+
+  const details = buildPersistentChromeCookieDetails(cookie, expirationDateSeconds, allowedStoreIds)
+  if (!details) return false
+
+  try {
+    const res = await chrome.cookies.set(details)
+    if (res) return true
+  } catch {
+    // Reintento limpio si Chromium rechazó partitionKey o sameSite específico
+  }
+
+  if (details.partitionKey) {
+    try {
+      const withoutPartition: chrome.cookies.SetDetails = { ...details }
+      delete withoutPartition.partitionKey
+      const res = await chrome.cookies.set(withoutPartition)
+      if (res) return true
+    } catch {
+      // Continuar
+    }
+  }
+
+  return false
+}
+
 /**
  * Convierte a persistentes TODAS las cookies efímeras (`session: true`) de las tiendas
  * normales (no-incógnito) del perfil actual — cubriendo ChatGPT, Notion (.com/.so),
@@ -255,16 +288,10 @@ export async function persistAllNormalSessionCookies(
     }
 
     for (const cookie of collected.values()) {
-      const details = buildPersistentChromeCookieDetails(cookie, expirationDate, normalStores)
-      if (!details) continue
-      try {
-        const res = await chrome.cookies.set(details)
-        if (res) {
-          updated += 1
-        } else {
-          failed += 1
-        }
-      } catch {
+      const ok = await setPersistentCookieWithFallback(cookie, expirationDate, normalStores)
+      if (ok) {
+        updated += 1
+      } else {
         failed += 1
       }
     }
@@ -281,23 +308,11 @@ export async function persistSingleSessionCookie(
   cookie: chrome.cookies.Cookie,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<boolean> {
-  if (typeof chrome === 'undefined' || !chrome.cookies?.set) {
-    return false
-  }
   if (!cookie.session) return false
-
   const normalStores = await resolveNormalCookieStoreIds()
-  const details = buildPersistentChromeCookieDetails(
+  return setPersistentCookieWithFallback(
     cookie,
     nowSeconds + SESSION_COOKIE_PERSIST_TTL_SECONDS,
     normalStores
   )
-  if (!details) return false
-
-  try {
-    const res = await chrome.cookies.set(details)
-    return Boolean(res)
-  } catch {
-    return false
-  }
 }

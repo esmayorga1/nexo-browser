@@ -150,6 +150,41 @@ function sanitizeSavedTabs(rawTabs: readonly SavedTabSnapshot[]): SavedTabSnapsh
 }
 
 /**
+ * Detecta URLs temporales de autorización OAuth/SSO (p. ej. login.microsoftonline.com/.../authorize
+ * con state/nonce efímero) y, si incluyen un destino limpio en `scope` o `redirect_uri`,
+ * resuelve la URL real de la aplicación para no reabrir pantallas caducadas de «Iniciar sesión».
+ */
+export function normalizeBackupTabUrl(rawUrl: string): string {
+  if (!isAllowedRemoteUrl(rawUrl)) return rawUrl
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    const pathLower = parsed.pathname.toLowerCase()
+
+    if (
+      (host === 'login.microsoftonline.com' || host === 'login.live.com') &&
+      (pathLower.includes('/oauth2/') || pathLower.includes('/authorize'))
+    ) {
+      const scope = parsed.searchParams.get('scope') ?? ''
+      const redirectUri = parsed.searchParams.get('redirect_uri') ?? ''
+      if (scope.includes('outlook.office.com') || redirectUri.includes('outlook.office.com')) {
+        return 'https://outlook.office.com/mail/'
+      }
+      if (scope.includes('outlook.live.com') || redirectUri.includes('outlook.live.com')) {
+        return 'https://outlook.live.com/mail/'
+      }
+      if (redirectUri && isAllowedRemoteUrl(redirectUri)) {
+        const target = new URL(redirectUri)
+        return `${target.origin}/`
+      }
+    }
+    return rawUrl
+  } catch {
+    return rawUrl
+  }
+}
+
+/**
  * Crea un respaldo de la sesión activa (fijadas + normales + colecciones con nombre/color).
  * Devuelve null si no hay al menos una pestaña web http(s) real para evitar sobrescribir
  * una sesión anterior valiosa cuando Chrome arranca vacío con solo "Nueva pestaña".
@@ -163,15 +198,21 @@ export function buildActiveSessionBackup(
 ): ActiveSessionBackup | null {
   const pinnedTabs: SavedTabSnapshot[] = tabs
     .filter((tab) => tab.pinned && isAllowedRemoteUrl(tab.url))
-    .map((tab) => ({
-      title: tab.title || tab.url,
-      url: tab.url,
-      favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
-      groupName: null,
-      groupColor: null
-    }))
+    .map((tab) => {
+      const normalizedUrl = normalizeBackupTabUrl(tab.url)
+      return {
+        title: tab.title || normalizedUrl,
+        url: normalizedUrl,
+        favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
+        groupName: null,
+        groupColor: null
+      }
+    })
 
-  const normalAndGroupedTabs = buildSnapshotsFromTabs(tabs, groups)
+  const normalAndGroupedTabs = buildSnapshotsFromTabs(tabs, groups).map((snap) => ({
+    ...snap,
+    url: snap.url ? normalizeBackupTabUrl(snap.url) : snap.url
+  }))
   const hasAnyRealWebTab =
     pinnedTabs.length > 0 || normalAndGroupedTabs.some((t) => isAllowedRemoteUrl(t.url))
 
@@ -185,7 +226,7 @@ export function buildActiveSessionBackup(
     workspaceId,
     workspaceName: workspaceName.trim() || 'General',
     savedAt: now,
-    activeTabUrl: activeTab ? activeTab.url : null,
+    activeTabUrl: activeTab ? normalizeBackupTabUrl(activeTab.url) : null,
     pinnedTabs,
     tabs: normalAndGroupedTabs
   }

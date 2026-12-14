@@ -518,19 +518,31 @@ if (chrome.windows) {
   })
 }
 
-// Persistir DE INMEDIATO cualquier cookie de sesión nueva (ChatGPT, Notion, correo, SSO) dentro del mismo perfil
+// Persistir DE INMEDIATO cualquier cookie de sesión nueva o actualizada (ChatGPT, Notion, Microsoft/Outlook, SSO)
+// Nota: la clave de deduplicación incluye el tamaño y huella ligera del valor para que
+// un reemplazo real de token (p. ej. ESTSAUTH tras MFA en login.microsoftonline.com)
+// NUNCA sea bloqueado por el cooldown de una escritura anterior.
+function quickValueFingerprint(value: string): string {
+  let hash = 2166136261
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${value.length}:${(hash >>> 0).toString(16)}`
+}
+
 if (chrome.cookies?.onChanged) {
   chrome.cookies.onChanged.addListener((changeInfo) => {
     if (changeInfo.removed) return
     const cookie = changeInfo.cookie
     if (!cookie.session) return
 
-    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}`
+    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}|${quickValueFingerprint(cookie.value)}`
     const now = Date.now()
     const last = recentPersistedCookies.get(key)
-    if (last && now - last < 15_000) return
+    if (last && now - last < 10_000) return
     recentPersistedCookies.set(key, now)
-    if (recentPersistedCookies.size > 600) {
+    if (recentPersistedCookies.size > 800) {
       recentPersistedCookies.clear()
     }
 

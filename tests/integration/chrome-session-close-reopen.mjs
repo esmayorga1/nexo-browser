@@ -107,12 +107,23 @@ const server = http.createServer((req, res) => {
   const cookieHeader = req.headers.cookie || ''
 
   if (url === '/login') {
-    events.push(`[${phase}] GET /login -> emitiendo cookies de sesión (sin Expires ni Max-Age)`)
-    res.writeHead(302, {
+    events.push(`[${phase}] GET /login -> emitiendo cookie temporal ESTSAUTH=pre_login_temp (sin Expires)`)
+    res.writeHead(200, {
       'Set-Cookie': [
-        'nexo_auth_httponly=sesion_valida_123; Path=/; HttpOnly; SameSite=Lax',
+        'ESTSAUTH=pre_login_temp; Path=/; HttpOnly; SameSite=Lax',
         'nexo_session_token=token_activo_456; Path=/; SameSite=Lax'
       ],
+      'Content-Type': 'text/html; charset=utf-8'
+    })
+    // Simular flujo real de Microsoft/SSO: 1s después del pre-login se reemplaza ESTSAUTH por el token real autenticado
+    res.end('<!doctype html><script>setTimeout(() => { location.href = "/mfa"; }, 900);</script>')
+    return
+  }
+
+  if (url === '/mfa') {
+    events.push(`[${phase}] GET /mfa -> reemplazando ESTSAUTH=real_mfa_token_789 (sin Expires ni Max-Age)`)
+    res.writeHead(302, {
+      'Set-Cookie': ['ESTSAUTH=real_mfa_token_789; Path=/; HttpOnly; SameSite=Lax'],
       Location: '/app'
     })
     res.end()
@@ -120,7 +131,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (url === '/app') {
-    const hasHttpOnly = cookieHeader.includes('nexo_auth_httponly=sesion_valida_123')
+    const hasHttpOnly = cookieHeader.includes('ESTSAUTH=real_mfa_token_789')
     const hasToken = cookieHeader.includes('nexo_session_token=token_activo_456')
     const authenticated = hasHttpOnly && hasToken
     events.push(
@@ -199,7 +210,7 @@ try {
   // Inspeccionar cookies reales en Chrome ANTES de cerrar
   const { cookies: cookiesBeforeClose } = await cdp1.send('Storage.getCookies', {})
   const ourCookies = cookiesBeforeClose.filter(
-    (c) => c.name === 'nexo_auth_httponly' || c.name === 'nexo_session_token'
+    (c) => c.name === 'ESTSAUTH' || c.name === 'nexo_session_token'
   )
   console.log('Cookies en Chrome ANTES de cerrar:')
   for (const c of ourCookies) {
@@ -263,7 +274,7 @@ try {
 
   const { cookies: cookiesAfterReopen } = await cdp2.send('Storage.getCookies', {})
   const ourCookiesAfter = cookiesAfterReopen.filter(
-    (c) => c.name === 'nexo_auth_httponly' || c.name === 'nexo_session_token'
+    (c) => c.name === 'ESTSAUTH' || c.name === 'nexo_session_token'
   )
   console.log('Cookies en Chrome DESPUÉS de reabrir:')
   for (const c of ourCookiesAfter) {

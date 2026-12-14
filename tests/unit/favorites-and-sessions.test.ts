@@ -21,7 +21,8 @@ import {
 } from '../../src/main/persistence/fullBackupBridge'
 import {
   buildActiveSessionBackup,
-  importFullExtensionBackupFromJson
+  importFullExtensionBackupFromJson,
+  normalizeBackupTabUrl
 } from '../../extension/src/services/fullBackup'
 import {
   buildPersistentChromeCookieDetails,
@@ -388,6 +389,18 @@ describe('Protección de sesiones de correo y auto-restauración en Extensión M
     expect(backup?.activeTabUrl).toBe('https://sigac.igac.gov.co/')
     expect(backup?.pinnedTabs).toHaveLength(1)
     expect(backup?.tabs).toHaveLength(1)
+
+    // URLs temporales OAuth de Microsoft se normalizan a la app destino real
+    expect(
+      normalizeBackupTabUrl(
+        'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=9199bf20-a13f-4107-85dc-02114787ef48&scope=https%3A%2F%2Foutlook.office.com%2F.default'
+      )
+    ).toBe('https://outlook.office.com/mail/')
+    expect(
+      normalizeBackupTabUrl(
+        'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Fmiempresa-my.sharepoint.com%2F_forms%2Fdefault.aspx'
+      )
+    ).toBe('https://miempresa-my.sharepoint.com/')
   })
 
   it('persiste cookies de sesión para ChatGPT, Notion y correos respetando __Host-, __Secure- y excluyendo Incógnito', () => {
