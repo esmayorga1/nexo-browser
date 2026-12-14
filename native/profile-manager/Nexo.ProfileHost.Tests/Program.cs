@@ -706,12 +706,22 @@ internal static class Program
         // 4. Persistencia de HWND rastreado: si la ventana registrada sigue viva, prioriza ese HWND aunque esté oculto
         var hiddenDefault = new NativeWindowInfo(0xA004, 7000, "chrome.exe", "Chrome_WidgetWin_1", false, false, false, false, false, 0, 0, 1280, 800, 96, 1);
         var state = new LauncherState();
-        LauncherStateStore.RecordWindow(state, "Default", 0xA004, "Chrome", [0xA004]);
+        LauncherStateStore.RecordWindow(state, "Default", 0xA004, "Nexo.ChromeLauncher.Default", [0xA004]);
         long foundTracked = ProfileWindowMatcher.FindExistingWindowForProfile(
             "Default",
             [winProfile1, hiddenDefault],
             state,
-            h => h == 0xA004 ? "Chrome" : aumids.GetValueOrDefault(h));
+            h => h == 0xA004 ? "Nexo.ChromeLauncher.Default" : aumids.GetValueOrDefault(h));
         Assert(foundTracked == 0xA004, "Debe encontrar y restaurar la ventana registrada de Default incluso si estaba oculta.");
+
+        // 5. Ventana ya unificada con AppUserModelID de Nexo debe seguir coincidiendo únicamente con su perfil
+        Assert(ProfileWindowMatcher.DoesAumidMatchProfile("Nexo.ChromeLauncher.Default", "Default"),
+            "Nexo.ChromeLauncher.Default debe coincidir con Default.");
+        Assert(!ProfileWindowMatcher.DoesAumidMatchProfile("Nexo.ChromeLauncher.Default", "Profile 1"),
+            "Nexo.ChromeLauncher.Default no debe coincidir con Profile 1.");
+        Assert(ProfileWindowMatcher.DoesAumidMatchProfile("Nexo.ChromeLauncher.Profile1", "Profile 1"),
+            "Nexo.ChromeLauncher.Profile1 debe coincidir con Profile 1.");
+        Assert(!ProfileWindowMatcher.DoesAumidMatchProfile("Nexo.ChromeLauncher.Profile1", "Default"),
+            "Nexo.ChromeLauncher.Profile1 no debe coincidir con Default.");
     }
 }

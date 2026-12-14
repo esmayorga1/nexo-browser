@@ -164,7 +164,17 @@ internal static class Program
 
             if (existingProfileHwnd != 0 && controller.IsValidBrowserWindow(existingProfileHwnd))
             {
+                string expectedAppId = ShellShortcutAndJumpList.GetShortcutAppUserModelId(profileDirectory);
                 string? observedAumid = WindowAumidReader.TryGetWindowAppUserModelId(existingProfileHwnd);
+                if (!string.Equals(observedAumid, expectedAppId, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ShellShortcutAndJumpList.ApplyWindowTaskbarIdentity(
+                        existingProfileHwnd, profileDirectory, exePath, effectiveIcon, shortcutName))
+                    {
+                        observedAumid = expectedAppId;
+                    }
+                }
+
                 LauncherStateStore.RecordWindow(state, profileDirectory, existingProfileHwnd, observedAumid, validChromeHwnds);
                 LauncherStateStore.Save(state);
 
@@ -212,7 +222,12 @@ internal static class Program
             return 0;
         }
 
-        string? newWindowAumid = WindowAumidReader.TryGetWindowAppUserModelId(newHwnd);
+        // Unificar inmediatamente la ventana nueva de Chrome bajo el único icono de Nexo en la barra de tareas
+        string targetAppId = ShellShortcutAndJumpList.GetShortcutAppUserModelId(profileDirectory);
+        bool branded = ShellShortcutAndJumpList.ApplyWindowTaskbarIdentity(
+            newHwnd, profileDirectory, exePath, effectiveIcon, shortcutName);
+
+        string? newWindowAumid = branded ? targetAppId : WindowAumidReader.TryGetWindowAppUserModelId(newHwnd);
         validChromeHwnds.Add(newHwnd);
         LauncherStateStore.RecordWindow(state, profileDirectory, newHwnd, newWindowAumid, validChromeHwnds);
         LauncherStateStore.Save(state);
@@ -223,6 +238,14 @@ internal static class Program
         if (!controller.IsValidBrowserWindow(newHwnd) || !controller.IsWindowVisible(newHwnd))
         {
             return 0;
+        }
+
+        // Reconfirmar la identidad de Nexo en caso de que Chrome haya reescrito el AppUserModelID durante su arranque
+        string? postBootAumid = WindowAumidReader.TryGetWindowAppUserModelId(newHwnd);
+        if (!string.Equals(postBootAumid, targetAppId, StringComparison.OrdinalIgnoreCase))
+        {
+            ShellShortcutAndJumpList.ApplyWindowTaskbarIdentity(
+                newHwnd, profileDirectory, exePath, effectiveIcon, shortcutName);
         }
 
         // Asegurar que la ventana nueva de Chrome tenga el foco ANTES de enviar Alt+B

@@ -12,6 +12,26 @@ internal static class ShellShortcutAndJumpList
     private static readonly Guid ClsidShellLink = new("00021401-0000-0000-C000-000000000046");
     private static readonly Guid ClsidDestinationList = new("77F10CF0-3DB5-4966-B520-B7C54FD35ED6");
     private static readonly Guid ClsidEnumerableObjectCollection = new("2D3468C1-36A7-43B6-AC24-D3F02FD9607A");
+    private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
+    private static readonly Guid IidPropertyStore = new("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+
+    private static readonly PropertyKey PkeyAppUserModelRelaunchCommand = new()
+    {
+        Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+        Pid = 2
+    };
+
+    private static readonly PropertyKey PkeyAppUserModelRelaunchIconResource = new()
+    {
+        Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+        Pid = 3
+    };
+
+    private static readonly PropertyKey PkeyAppUserModelRelaunchDisplayName = new()
+    {
+        Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+        Pid = 4
+    };
 
     private static readonly PropertyKey PkeyAppUserModelId = new()
     {
@@ -137,8 +157,23 @@ internal static class ShellShortcutAndJumpList
         void AbortList();
     }
 
+    [ComImport]
+    [Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
+    {
+        [PreserveSig] int HrInit();
+        [PreserveSig] int AddTab(IntPtr hwnd);
+        [PreserveSig] int DeleteTab(IntPtr hwnd);
+        [PreserveSig] int ActivateTab(IntPtr hwnd);
+        [PreserveSig] int SetActiveAlt(IntPtr hwnd);
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid riid, out IPropertyStore ppv);
 
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PropVariant pvar);
@@ -283,6 +318,73 @@ internal static class ShellShortcutAndJumpList
             if (collectionObj is not null) Marshal.ReleaseComObject(collectionObj);
             if (removedObj is not null) Marshal.ReleaseComObject(removedObj);
             if (destListObj is not null) Marshal.ReleaseComObject(destListObj);
+        }
+    }
+
+    /// <summary>
+    /// Asigna a la ventana real de Chrome el mismo AppUserModelID, icono y comando de relanzamiento
+    /// que el acceso directo "Nexo Chrome", y refresca la barra de tareas de Windows para que
+    /// aparezca un ÚNICO icono (el de Nexo) en lugar de un icono duplicado de Chrome.
+    /// </summary>
+    public static bool ApplyWindowTaskbarIdentity(
+        long hwndValue,
+        string profileDirectory,
+        string launcherExePath,
+        string iconPath,
+        string displayName = "Nexo Chrome")
+    {
+        if (hwndValue == 0)
+        {
+            return false;
+        }
+
+        string appId = GetShortcutAppUserModelId(profileDirectory);
+        string relaunchCommand = $"\"{launcherExePath}\" --profile \"{profileDirectory}\"";
+        string iconResource = (!string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath) ? iconPath : launcherExePath) + ",0";
+
+        IntPtr hwnd = new(hwndValue);
+        IPropertyStore? store = null;
+        object? taskbarObj = null;
+
+        try
+        {
+            Guid iid = IidPropertyStore;
+            int hr = SHGetPropertyStoreForWindow(hwnd, ref iid, out store);
+            if (hr != 0 || store is null)
+            {
+                return false;
+            }
+
+            SetStringProperty(store, PkeyAppUserModelId, appId);
+            SetStringProperty(store, PkeyAppUserModelRelaunchCommand, relaunchCommand);
+            SetStringProperty(store, PkeyAppUserModelRelaunchIconResource, iconResource);
+            SetStringProperty(store, PkeyAppUserModelRelaunchDisplayName, displayName);
+            store.Commit();
+
+            // Refrescar el botón en la barra de tareas sin ocultar ni parpadear la ventana
+            Type? taskbarType = Type.GetTypeFromCLSID(ClsidTaskbarList);
+            if (taskbarType is not null)
+            {
+                taskbarObj = Activator.CreateInstance(taskbarType);
+                if (taskbarObj is ITaskbarList taskbar)
+                {
+                    taskbar.HrInit();
+                    taskbar.DeleteTab(hwnd);
+                    taskbar.AddTab(hwnd);
+                    taskbar.ActivateTab(hwnd);
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (taskbarObj is not null) Marshal.ReleaseComObject(taskbarObj);
+            if (store is not null) Marshal.ReleaseComObject(store);
         }
     }
 
