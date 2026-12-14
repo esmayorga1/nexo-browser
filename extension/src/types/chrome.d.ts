@@ -351,6 +351,13 @@ declare namespace chrome {
 
     function getAllCookieStores(): Promise<CookieStore[]>
 
+    function get(details: {
+      url: string
+      name: string
+      storeId?: string
+      partitionKey?: CookiePartitionKey
+    }): Promise<Cookie | null>
+
     function getAll(details: {
       url?: string
       domain?: string

@@ -167,15 +167,23 @@ export function normalizeBackupTabUrl(rawUrl: string): string {
     ) {
       const scope = parsed.searchParams.get('scope') ?? ''
       const redirectUri = parsed.searchParams.get('redirect_uri') ?? ''
+      if (scope.includes('outlook.cloud.microsoft') || redirectUri.includes('outlook.cloud.microsoft')) {
+        return 'https://outlook.cloud.microsoft/mail/'
+      }
       if (scope.includes('outlook.office.com') || redirectUri.includes('outlook.office.com')) {
         return 'https://outlook.office.com/mail/'
       }
       if (scope.includes('outlook.live.com') || redirectUri.includes('outlook.live.com')) {
         return 'https://outlook.live.com/mail/'
       }
+      if (scope.includes('teams.cloud.microsoft') || redirectUri.includes('teams.cloud.microsoft')) {
+        return 'https://teams.cloud.microsoft/'
+      }
       if (redirectUri && isAllowedRemoteUrl(redirectUri)) {
         const target = new URL(redirectUri)
-        return `${target.origin}/`
+        if (target.hostname.toLowerCase() !== host) {
+          return `${target.origin}/`
+        }
       }
     }
     return rawUrl

@@ -1,5 +1,9 @@
 import { isAllowedRemoteUrl } from '@shared/url'
-import { buildActiveSessionBackup, hasRecoverableSessionMismatch } from '../services/fullBackup'
+import {
+  buildActiveSessionBackup,
+  hasRecoverableSessionMismatch,
+  normalizeBackupTabUrl
+} from '../services/fullBackup'
 import { recordMruActivation, removeMruTab } from '../services/mruHistory'
 import { loadPersistedExtensionState, saveSessionBackupOnly } from '../services/storage'
 import {
@@ -9,7 +13,8 @@ import {
 import {
   countRemainingNormalSessionCookies,
   persistAllNormalSessionCookies,
-  persistSingleSessionCookie
+  persistSingleSessionCookie,
+  shouldPersistSessionCookie
 } from '../services/sessionCookieKeeper'
 import { isSensitiveSessionUrl } from '../services/workspacesAndCollections'
 import { createProfileManagerService } from './profileManagerBridge'
@@ -33,6 +38,7 @@ let sessionCookieSyncTimer: ReturnType<typeof setTimeout> | null = null
 let isRestoringStartupSession = false
 let startupRestoreInFlight = false
 const recentPersistedCookies = new Map<string, number>()
+const pendingCookiePersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 function broadcastToOpenPanels(message: unknown): void {
   for (const [winId, port] of openPanelsByWindow.entries()) {
@@ -215,6 +221,18 @@ async function tryAutoRestoreSessionOnStartup(): Promise<void> {
     await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
 
     if (!hasRecoverableSessionMismatch(tabs, state.lastSessionBackup)) {
+      // Aunque Chrome ya restauró las pestañas (restore_on_startup: 1), sanar pestañas
+      // atascadas en URLs caducadas de login.microsoftonline.com/.../authorize hacia la app real
+      for (const tab of tabs) {
+        const cleanedUrl = normalizeBackupTabUrl(tab.url)
+        if (cleanedUrl !== tab.url && isAllowedRemoteUrl(cleanedUrl)) {
+          try {
+            await chrome.tabs.update(tab.id, { url: cleanedUrl })
+          } catch {
+            // Ignorar si la pestaña ya cambió
+          }
+        }
+      }
       return
     }
 
@@ -534,28 +552,44 @@ function quickValueFingerprint(value: string): string {
 
 if (chrome.cookies?.onChanged) {
   chrome.cookies.onChanged.addListener((changeInfo) => {
-    if (changeInfo.removed) return
     const cookie = changeInfo.cookie
-    if (!cookie.session) return
+    const cookieSlotKey = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}`
 
-    const key = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}|${quickValueFingerprint(cookie.value)}`
-    const now = Date.now()
-    const last = recentPersistedCookies.get(key)
-    if (last && now - last < 10_000) return
-    recentPersistedCookies.set(key, now)
-    if (recentPersistedCookies.size > 800) {
-      recentPersistedCookies.clear()
+    // Si el sitio eliminó o actualizó una cookie, cancelar cualquier escritura pendiente de esa ranura
+    // para jamás resucitar cookies borradas ni sobrescribir tokens recién rotados durante OAuth/SSO.
+    const existingTimer = pendingCookiePersistTimers.get(cookieSlotKey)
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer)
+      pendingCookiePersistTimers.delete(cookieSlotKey)
     }
 
-    void (async () => {
-      try {
-        const state = await loadPersistedExtensionState()
-        if (state.settings.keepSessionsAcrossRestart === false) return
-        await persistSingleSessionCookie(cookie)
-      } catch {
-        // Ignorar errores transitorios
+    if (changeInfo.removed) return
+    if (!shouldPersistSessionCookie(cookie)) return
+
+    const valueKey = `${cookieSlotKey}|${quickValueFingerprint(cookie.value)}`
+    const now = Date.now()
+    const last = recentPersistedCookies.get(valueKey)
+    if (last && now - last < 10_000) return
+
+    const timer = setTimeout(() => {
+      pendingCookiePersistTimers.delete(cookieSlotKey)
+      recentPersistedCookies.set(valueKey, Date.now())
+      if (recentPersistedCookies.size > 800) {
+        recentPersistedCookies.clear()
       }
-    })()
+
+      void (async () => {
+        try {
+          const state = await loadPersistedExtensionState()
+          if (state.settings.keepSessionsAcrossRestart === false) return
+          await persistSingleSessionCookie(cookie)
+        } catch {
+          // Ignorar errores transitorios
+        }
+      })()
+    }, 700)
+
+    pendingCookiePersistTimers.set(cookieSlotKey, timer)
   })
 }
 

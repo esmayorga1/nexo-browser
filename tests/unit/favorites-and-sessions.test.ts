@@ -27,7 +27,8 @@ import {
 import {
   buildPersistentChromeCookieDetails,
   collectSessionKeeperDomains,
-  doesChromeCookieMatchDomains
+  doesChromeCookieMatchDomains,
+  shouldPersistSessionCookie
 } from '../../extension/src/services/sessionCookieKeeper'
 import { createDefaultToolsLibrary } from '../../extension/src/services/toolsLibrary'
 import {
@@ -498,5 +499,76 @@ describe('Protección de sesiones de correo y auto-restauración en Extensión M
         2_000_000
       )
     ).toBeNull()
+  })
+
+  it('excluye cookies efímeras de handshake OAuth/CSRF/WAF y particiones cross-site para no corromper inicios de sesión', () => {
+    const baseCookie = {
+      value: 'val_123',
+      domain: '.login.microsoftonline.com',
+      hostOnly: false,
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'no_restriction' as const,
+      session: true,
+      storeId: '0'
+    }
+
+    // Cookies reales de sesión SÍ deben persistirse
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'ESTSAUTH' })).toBe(true)
+    expect(shouldPersistSessionCookie({ ...baseCookie, domain: '.notion.so', name: 'token_v2' })).toBe(true)
+    expect(
+      shouldPersistSessionCookie({
+        ...baseCookie,
+        domain: 'chatgpt.com',
+        name: '__Secure-next-auth.session-token'
+      })
+    ).toBe(true)
+
+    // Cookies efímeras de handshake / CSRF / Cloudflare / vacías / cross-site NO deben persistirse
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'esctx' })).toBe(false)
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'esctx-ABC123' })).toBe(false)
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'buid' })).toBe(false)
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'OpenIdConnect.nonce.xyz' })).toBe(false)
+    expect(
+      shouldPersistSessionCookie({
+        ...baseCookie,
+        domain: 'chatgpt.com',
+        name: '__Host-next-auth.csrf-token'
+      })
+    ).toBe(false)
+    expect(shouldPersistSessionCookie({ ...baseCookie, domain: '.notion.com', name: '__cf_bm' })).toBe(
+      false
+    )
+    expect(
+      shouldPersistSessionCookie({
+        ...baseCookie,
+        domain: 'app.notion.com',
+        name: 'notion_check_cookie_consent'
+      })
+    ).toBe(false)
+    expect(shouldPersistSessionCookie({ ...baseCookie, name: 'ESTSAUTH', value: '' })).toBe(false)
+    expect(
+      shouldPersistSessionCookie({
+        ...baseCookie,
+        name: 'ESTSAUTH',
+        partitionKey: { topLevelSite: 'https://app.notion.com', hasCrossSiteAncestor: true }
+      })
+    ).toBe(false)
+  })
+
+  it('normaliza URLs caducadas de login.microsoftonline.com hacia outlook.cloud.microsoft y teams.cloud.microsoft', () => {
+    expect(
+      normalizeBackupTabUrl(
+        'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=123&redirect_uri=https%3A%2F%2Foutlook.cloud.microsoft%2Fmail%2F&nonce=expired'
+      )
+    ).toBe('https://outlook.cloud.microsoft/mail/')
+    expect(
+      normalizeBackupTabUrl(
+        'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=123&scope=https%3A%2F%2Fteams.cloud.microsoft%2F.default'
+      )
+    ).toBe('https://teams.cloud.microsoft/')
+    expect(isSensitiveSessionUrl('https://outlook.cloud.microsoft/mail/')).toBe(true)
+    expect(isSensitiveSessionUrl('https://teams.cloud.microsoft/')).toBe(true)
   })
 })
