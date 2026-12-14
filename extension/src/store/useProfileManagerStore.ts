@@ -311,10 +311,14 @@ export const useProfileManagerStore = create<ProfileManagerStore>((set, get) => 
       const next = { ...get().localPrefs, showTabCounters }
       set({ localPrefs: next })
       if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        await chrome.runtime.sendMessage({
-          type: 'NEXO_PM_UPDATE_LOCAL_PREFS',
-          patch: { showTabCounters }
-        })
+        try {
+          await chrome.runtime.sendMessage({
+            type: 'NEXO_PM_UPDATE_LOCAL_PREFS',
+            patch: { showTabCounters }
+          })
+        } catch {
+          // Ignorar si el Service Worker está reiniciando
+        }
       }
     },
 
@@ -322,10 +326,14 @@ export const useProfileManagerStore = create<ProfileManagerStore>((set, get) => 
       const next = { ...get().localPrefs, showCompactBarWhenUnregistered }
       set({ localPrefs: next })
       if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        await chrome.runtime.sendMessage({
-          type: 'NEXO_PM_UPDATE_LOCAL_PREFS',
-          patch: { showCompactBarWhenUnregistered }
-        })
+        try {
+          await chrome.runtime.sendMessage({
+            type: 'NEXO_PM_UPDATE_LOCAL_PREFS',
+            patch: { showCompactBarWhenUnregistered }
+          })
+        } catch {
+          // Ignorar si el Service Worker está reiniciando
+        }
       }
     }
   }

@@ -79,6 +79,13 @@ export function App(): JSX.Element {
         if (cancelled || typeof currentWin.id !== 'number') return
         const port = chrome.runtime.connect({ name: `nexo-sidepanel:${currentWin.id}` })
         activePort = port
+        port.onDisconnect.addListener(() => {
+          // Consumir chrome.runtime.lastError para evitar "Unchecked runtime.lastError" en sidepanel.html:0
+          void chrome.runtime?.lastError
+          if (activePort === port) {
+            activePort = null
+          }
+        })
         port.onMessage.addListener((message) => {
           const payload = message as { type?: string; state?: ProfileManagerRuntimeState } | null
           if (payload?.type === 'NEXO_CLOSE_PANEL') {

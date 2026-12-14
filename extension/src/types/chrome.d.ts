@@ -2,6 +2,7 @@ declare namespace chrome {
   namespace runtime {
     const id: string
     const lastError: { message?: string } | undefined
+    const lastError: { message?: string } | undefined
 
     interface MessageSender {
       tab?: tabs.Tab
