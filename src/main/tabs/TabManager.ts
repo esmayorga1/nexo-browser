@@ -21,6 +21,7 @@ import type {
   UpdateTabGroupPayload,
   ViewportBounds
 } from '@shared/types'
+import { doesTabUrlMatchFavorite, type FavoriteShortcut } from '@shared/favorites'
 import {
   isAllowedRemoteUrl,
   isInternalUrl,
@@ -578,6 +579,86 @@ export class TabManager {
     return this.cloneTabState(managedTab.state)
   }
 
+  /**
+   * Abre o enfoca una pestaña asociada a un Favorito estilo Arc dentro del espacio de trabajo activo:
+   * 1. Si ya existe una pestaña vinculada por favoriteId, la enfoca (inmune a redirecciones SSO).
+   * 2. Si existe una pestaña coincidente por URL, la vincula y enfoca sin duplicar.
+   * 3. Si la pestaña activa actual es una "Nueva pestaña" vacía, la reutiliza en vez de abrir otra.
+   * 4. Si no, crea una pestaña fijada vinculada al favorito.
+   */
+  public openOrFocusFavorite(favorite: FavoriteShortcut, forceNewTab = false): TabState {
+    const profileId = this.getActiveProfileId()
+    const activeWorkspaceId = this.deps.workspaceService.getActiveWorkspaceId(profileId)
+    const profileTabs = this.getOrCreateProfileTabs(profileId)
+
+    if (!forceNewTab) {
+      const linked = profileTabs.find(
+        (tab) => tab.state.workspaceId === activeWorkspaceId && tab.state.favoriteId === favorite.id
+      )
+      if (linked) {
+        this.activateTab(linked.state.id)
+        return this.cloneTabState(linked.state)
+      }
+
+      const inActiveWorkspace = profileTabs.find(
+        (tab) =>
+          tab.state.workspaceId === activeWorkspaceId &&
+          !tab.state.isInternal &&
+          doesTabUrlMatchFavorite(tab.state.url, favorite.url)
+      )
+      if (inActiveWorkspace) {
+        inActiveWorkspace.state.favoriteId = favorite.id
+        inActiveWorkspace.state.isPinned = true
+        inActiveWorkspace.state.groupId = null
+        this.normalizeWorkspaceTabOrders(profileId, activeWorkspaceId)
+        this.activateTab(inActiveWorkspace.state.id)
+        return this.cloneTabState(inActiveWorkspace.state)
+      }
+
+      // Reutilizar la pestaña activa actual si es una "Nueva pestaña" vacía
+      const activeTabId = this.getActiveTabIdFor(profileId, activeWorkspaceId)
+      const activeManaged = activeTabId
+        ? profileTabs.find((tab) => tab.state.id === activeTabId)
+        : undefined
+      if (
+        activeManaged &&
+        activeManaged.state.isInternal &&
+        activeManaged.state.url === INTERNAL_NEWTAB_URL &&
+        !activeManaged.state.isPinned &&
+        activeManaged.state.groupId === null &&
+        !activeManaged.state.favoriteId
+      ) {
+        activeManaged.state.favoriteId = favorite.id
+        activeManaged.state.isPinned = true
+        this.normalizeWorkspaceTabOrders(profileId, activeWorkspaceId)
+        void this.navigateTab(activeManaged.state.id, favorite.url)
+        return this.cloneTabState(activeManaged.state)
+      }
+    }
+
+    const created = this.createTab({
+      url: favorite.url,
+      activate: true,
+      isPinned: !forceNewTab
+    })
+    if (!forceNewTab) {
+      const createdManaged = profileTabs.find((t) => t.state.id === created.id)
+      if (createdManaged) {
+        createdManaged.state.favoriteId = favorite.id
+        this.deps.onStateChanged()
+        return this.cloneTabState(createdManaged.state)
+      }
+    }
+    return created
+  }
+
+  public getPinnedTabUrlsForProfile(profileId: string): string[] {
+    const profileTabs = this.tabsByProfile.get(profileId) ?? []
+    return profileTabs
+      .filter((tab) => tab.state.isPinned && !tab.state.isInternal && isAllowedRemoteUrl(tab.state.url))
+      .map((tab) => tab.state.url)
+  }
+
   public closeTab(tabId: string): void {
     const profileId = this.getActiveProfileId()
     const workspaceId = this.deps.workspaceService.getActiveWorkspaceId(profileId)
@@ -586,6 +667,16 @@ export class TabManager {
     const workspaceTabsBefore = this.getWorkspaceTabsSorted(profileId, workspaceId)
     const visualIndex = workspaceTabsBefore.findIndex((item) => item.state.id === tabId)
     if (visualIndex === -1) {
+      return
+    }
+
+    // Si es la única pestaña del espacio y ya es una Nueva pestaña vacía, mantenerla abierta sin cerrar el navegador
+    const targetBefore = workspaceTabsBefore[visualIndex]
+    if (
+      workspaceTabsBefore.length === 1 &&
+      targetBefore.state.isInternal &&
+      targetBefore.state.url === INTERNAL_NEWTAB_URL
+    ) {
       return
     }
 
@@ -935,6 +1026,9 @@ export class TabManager {
 
     tab.state.isPinned = nextPinned
     tab.state.groupId = nextGroupId
+    if (payload.favoriteId !== undefined) {
+      tab.state.favoriteId = payload.favoriteId
+    }
 
     const pinnedTabs = workspaceTabs.filter((item) => item.state.isPinned)
     const groups = this.getWorkspaceGroupsSorted(profileId, workspaceId)

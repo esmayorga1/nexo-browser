@@ -66,13 +66,15 @@ describe('Extensión Nexo — Espacios, colecciones ocultables y ahorro de memor
     const audibleTab = makeTab({ id: 3, audible: true })
     const internalTab = makeTab({ id: 4, url: 'chrome://extensions' })
     const discardedTab = makeTab({ id: 5, discarded: true })
-    const eligibleTab = makeTab({ id: 6, url: 'https://chatgpt.com/' })
+    const sensitiveChatTab = makeTab({ id: 6, url: 'https://chatgpt.com/' })
+    const eligibleTab = makeTab({ id: 7, url: 'https://developer.mozilla.org/es/' })
 
     expect(isTabEligibleForDiscard(activeTab)).toBe(false)
     expect(isTabEligibleForDiscard(pinnedTab)).toBe(false)
     expect(isTabEligibleForDiscard(audibleTab)).toBe(false)
     expect(isTabEligibleForDiscard(internalTab)).toBe(false)
     expect(isTabEligibleForDiscard(discardedTab)).toBe(false)
+    expect(isTabEligibleForDiscard(sensitiveChatTab)).toBe(false)
     expect(isTabEligibleForDiscard(eligibleTab)).toBe(true)
 
     expect(
@@ -82,11 +84,12 @@ describe('Extensión Nexo — Espacios, colecciones ocultables y ahorro de memor
         audibleTab,
         internalTab,
         discardedTab,
+        sensitiveChatTab,
         eligibleTab
       ])
     ).toEqual({
-      totalTabs: 6,
-      activeInRam: 5,
+      totalTabs: 7,
+      activeInRam: 6,
       suspendedCount: 1,
       eligibleToSuspendCount: 1
     })

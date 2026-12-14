@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC_EVENTS, IPC_INVOKE } from '@shared/ipc-channels'
 import type {
   AddBookmarkPayload,
+  AddFavoritePayload,
   AddToolPayload,
   BookmarkActionResult,
   BrowserCommandEvent,
@@ -17,6 +18,7 @@ import type {
   DeleteTabGroupPayload,
   DownloadActionResult,
   ExtensionActionResult,
+  FavoriteActionResult,
   HistoryEntry,
   HistoryQueryPayload,
   ImportChromeExtensionPayload,
@@ -25,8 +27,10 @@ import type {
   NavigationResult,
   NexoBridgeAPI,
   OpenExtensionPopupPayload,
+  OpenFavoritePayload,
   ProfileActionResult,
   QuickLinkItem,
+  ReorderFavoritePayload,
   ReorderToolCategoryPayload,
   ReorderToolPayload,
   RespondPermissionPayload,
@@ -48,6 +52,7 @@ import type {
   FullBackupExportResult,
   FullBackupImportResult,
   UpdateBookmarkPayload,
+  UpdateFavoritePayload,
   UpdateProfilePayload,
   UpdateTabGroupPayload,
   UpdateToolCategoryPayload,
@@ -179,6 +184,21 @@ const api: NexoBridgeAPI = {
 
   setQuickLinks: (quickLinks: QuickLinkItem[]): Promise<void> =>
     ipcRenderer.invoke(IPC_INVOKE.UI_SET_QUICK_LINKS, quickLinks),
+
+  addFavorite: (payload: AddFavoritePayload): Promise<FavoriteActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.FAVORITE_ADD, payload),
+
+  updateFavorite: (payload: UpdateFavoritePayload): Promise<FavoriteActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.FAVORITE_UPDATE, payload),
+
+  removeFavorite: (favoriteId: string): Promise<FavoriteActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.FAVORITE_REMOVE, favoriteId),
+
+  reorderFavorite: (payload: ReorderFavoritePayload): Promise<FavoriteActionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.FAVORITE_REORDER, payload),
+
+  openFavorite: (payload: OpenFavoritePayload): Promise<void> =>
+    ipcRenderer.invoke(IPC_INVOKE.FAVORITE_OPEN, payload),
 
   createProfile: (payload: CreateProfilePayload): Promise<ProfileActionResult> =>
     ipcRenderer.invoke(IPC_INVOKE.PROFILE_CREATE, payload),

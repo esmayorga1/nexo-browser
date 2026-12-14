@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Nexo.ProfileHost.Core</AssemblyName>
+    <RootNamespace>Nexo.ProfileHost.Core</RootNamespace>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Nexo.ProfileHost.Win32\Nexo.ProfileHost.Win32.csproj" />
+  </ItemGroup>
+</Project>

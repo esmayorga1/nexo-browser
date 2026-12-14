@@ -10,3 +10,6 @@ nexo-herramientas-*.json
 nexo-respaldo-*.json
 .DS_Store
 Thumbs.db
+native/**/bin/
+native/**/obj/
+installer/**/dist/

@@ -29,6 +29,7 @@ import {
   Volume2,
   X
 } from 'lucide-react'
+import { filterFavoritesForWorkspace, resolveFavoriteTabMatches } from '@shared/favorites'
 import { isAllowedRemoteUrl } from '@shared/url'
 import {
   CHROME_GROUP_COLORS,
@@ -44,7 +45,8 @@ import {
 import { isTabEligibleForDiscard } from '../../services/workspacesAndCollections'
 import { useNexoExtensionStore } from '../../store/useNexoExtensionStore'
 
-const DRAG_MIME = 'application/x-nexo-ext-tab-id'
+export const EXT_TAB_DRAG_MIME = 'application/x-nexo-ext-tab-id'
+const DRAG_MIME = EXT_TAB_DRAG_MIME
 
 type DropPosition = 'before' | 'after'
 
@@ -299,8 +301,11 @@ export function TabsView(): JSX.Element {
   const deleteHiddenCollection = useNexoExtensionStore((s) => s.deleteHiddenCollection)
   const addTool = useNexoExtensionStore((s) => s.addTool)
   const setActiveSection = useNexoExtensionStore((s) => s.setActiveSection)
+  const draggingTabId = useNexoExtensionStore((s) => s.draggingTabId)
+  const setDraggingTabId = useNexoExtensionStore((s) => s.setDraggingTabId)
+  const isCreatingCol = useNexoExtensionStore((s) => s.isCreateCollectionOpen)
+  const setIsCreatingCol = useNexoExtensionStore((s) => s.setCreateCollectionOpen)
 
-  const [isCreatingCol, setIsCreatingCol] = useState(false)
   const [newColName, setNewColName] = useState('')
   const [newColColor, setNewColColor] = useState<ChromeGroupColor>('blue')
   const [hiddenTrayOpen, setHiddenTrayOpen] = useState(true)
@@ -310,8 +315,7 @@ export function TabsView(): JSX.Element {
   const [editGroupName, setEditGroupName] = useState('')
   const [editGroupColor, setEditGroupColor] = useState<ChromeGroupColor>('blue')
 
-  // Estado de Drag & Drop
-  const [draggingTabId, setDraggingTabId] = useState<number | null>(null)
+  // Estado local de zonas de Drag & Drop
   const [dragOverGroupId, setDragOverGroupId] = useState<number | null>(null)
   const [isPinnedDropOver, setIsPinnedDropOver] = useState(false)
   const [isUngroupedDropOver, setIsUngroupedDropOver] = useState(false)
@@ -333,8 +337,19 @@ export function TabsView(): JSX.Element {
     }
   }, [contextMenu])
 
-  const pinnedTabs = tabs.filter((t) => t.pinned)
-  const ungroupedTabs = tabs.filter((t) => !t.pinned && t.groupId < 0)
+  const allFavorites = useNexoExtensionStore((s) => s.persisted.favorites ?? [])
+  const favoriteTabIdByFavId = useNexoExtensionStore((s) => s.favoriteTabIdByFavId)
+  const favorites = filterFavoritesForWorkspace(allFavorites, activeWorkspaceId)
+  const { ownedTabIds: favoriteOwnedTabIds } = resolveFavoriteTabMatches(
+    favorites,
+    tabs,
+    favoriteTabIdByFavId
+  )
+
+  const pinnedTabs = tabs.filter((t) => t.pinned && !favoriteOwnedTabIds.has(t.id))
+  const ungroupedTabs = tabs.filter(
+    (t) => !t.pinned && t.groupId < 0 && !favoriteOwnedTabIds.has(t.id)
+  )
   const hiddenCollections = allHiddenCollections.filter(
     (c) => c.workspaceId === activeWorkspaceId
   )
@@ -417,31 +432,7 @@ export function TabsView(): JSX.Element {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col select-none">
-      {/* Acciones rápidas unificadas y limpias */}
-      <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5">
-        <button
-          type="button"
-          onClick={() => void newTab()}
-          className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2563eb]/[0.09] px-3 text-xs font-medium text-[#1d4ed8] transition-colors hover:bg-[#2563eb]/[0.16] active:scale-[0.99] dark:bg-[#3b82f6]/18 dark:text-[#93c5fd] dark:hover:bg-[#3b82f6]/26"
-        >
-          <Plus className="h-3.5 w-3.5 stroke-[2.2]" />
-          <span>Nueva pestaña</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setIsCreatingCol((prev) => !prev)}
-          title="Crear colección con la pestaña actual"
-          className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors active:scale-[0.99] ${
-            isCreatingCol
-              ? 'bg-[#2563eb] text-white dark:bg-[#3b82f6]'
-              : 'bg-black/[0.045] text-[#475569] hover:bg-black/[0.08] hover:text-[#0f172a] dark:bg-white/[0.06] dark:text-[#cbd5e1] dark:hover:bg-white/[0.11] dark:hover:text-white'
-          }`}
-        >
-          <FolderPlus className="h-3.5 w-3.5" />
-          <span>Colección</span>
-        </button>
-      </div>
-
+      {/* Formulario inline de nueva colección (invocado solo por comando: Alt+G o Ctrl+K) */}
       {isCreatingCol && (
         <form
           onSubmit={(e) => void handleCreateCollection(e)}
@@ -596,7 +587,9 @@ export function TabsView(): JSX.Element {
             </div>
 
             {groups.map((group) => {
-              const groupTabs = tabs.filter((t) => !t.pinned && t.groupId === group.id)
+              const groupTabs = tabs.filter(
+                (t) => !t.pinned && t.groupId === group.id && !favoriteOwnedTabIds.has(t.id)
+              )
               const hex = CHROME_GROUP_COLOR_HEX[group.color]
               const isDropTarget = dragOverGroupId === group.id
               const isEditing = editingGroupId === group.id

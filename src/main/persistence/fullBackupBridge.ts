@@ -8,6 +8,12 @@ import {
   DEFAULT_WORKSPACE_NAME,
   INTERNAL_NEWTAB_URL
 } from '@shared/constants'
+import {
+  MAX_FAVORITE_SHORTCUTS_TOTAL,
+  normalizeFavoriteUrl,
+  resolveFavoriteFavicon,
+  type FavoriteShortcut
+} from '@shared/favorites'
 import type { ThemeMode, ToolsLibraryState } from '@shared/types'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { accentColorSchema } from '@shared/validation'
@@ -111,6 +117,19 @@ const portableBackupSchema = z.object({
     )
     .max(200)
     .default([]),
+  favorites: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().trim().min(1).max(60),
+        url: z.string().trim().min(1).max(4096),
+        favicon: z.string().max(4096).nullable().optional().default(null),
+        color: accentColorSchema.optional(),
+        workspaceId: z.string().min(1).max(128).optional()
+      })
+    )
+    .max(MAX_FAVORITE_SHORTCUTS_TOTAL)
+    .default([]),
   tools: z
     .object({
       categories: z.array(
@@ -180,6 +199,7 @@ export interface PortableNexoBackupPayload {
     }[]
     hiddenAt: number
   }[]
+  favorites: FavoriteShortcut[]
   tools: ToolsLibraryState
   settings: {
     theme: ThemeMode
@@ -214,7 +234,8 @@ export function exportDesktopProfileToPortableBackup(
   session: PersistedProfileSession | null,
   tools: ToolsLibraryState,
   settings: { theme: ThemeMode; autoSuspendMinutes: number },
-  now = Date.now()
+  now = Date.now(),
+  favorites: readonly FavoriteShortcut[] = []
 ): PortableNexoBackupPayload {
   const activeWorkspaceId = session?.activeWorkspaceId || DEFAULT_WORKSPACE_ID
   const sourceWorkspaces =
@@ -339,6 +360,7 @@ export function exportDesktopProfileToPortableBackup(
     activeWorkspaceId: activeWorkspace.id,
     workspaces,
     hiddenCollections,
+    favorites: favorites.slice(0, MAX_FAVORITE_SHORTCUTS_TOTAL).map((fav) => ({ ...fav })),
     tools,
     settings,
     lastSessionBackup: hasActiveTabs
@@ -355,6 +377,7 @@ export function exportDesktopProfileToPortableBackup(
 
 export interface DesktopImportedBackup {
   session: PersistedProfileSession
+  favorites: FavoriteShortcut[]
   toolsImportPayload: {
     format: 'nexo-tools-library'
     version: 1
@@ -555,6 +578,32 @@ export function importPortableBackupToDesktopProfile(
       }
     : null
 
+  const seenFavKeys = new Set<string>()
+  const favorites: FavoriteShortcut[] = (payload.favorites ?? [])
+    .map((fav): FavoriteShortcut | null => {
+      const normalized = normalizeFavoriteUrl(fav.url)
+      if (!normalized) return null
+      const wsId =
+        fav.workspaceId && validWsIds.has(fav.workspaceId)
+          ? fav.workspaceId
+          : validWsIds.has(DEFAULT_WORKSPACE_ID)
+            ? DEFAULT_WORKSPACE_ID
+            : activeWorkspaceId
+      const key = `${wsId}::${normalized.toLowerCase()}`
+      if (seenFavKeys.has(key)) return null
+      seenFavKeys.add(key)
+      return {
+        id: fav.id,
+        title: fav.title.trim().slice(0, 60),
+        url: normalized,
+        favicon: resolveFavoriteFavicon(normalized, fav.favicon),
+        workspaceId: wsId,
+        ...(fav.color ? { color: fav.color } : {})
+      }
+    })
+    .filter((fav): fav is FavoriteShortcut => fav !== null)
+    .slice(0, MAX_FAVORITE_SHORTCUTS_TOTAL)
+
   return {
     ok: true,
     data: {
@@ -564,6 +613,7 @@ export function importPortableBackupToDesktopProfile(
         groups,
         tabs
       },
+      favorites,
       toolsImportPayload,
       settings: {
         theme: payload.settings?.theme ?? 'light',

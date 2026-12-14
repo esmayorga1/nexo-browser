@@ -1,5 +1,9 @@
 declare namespace chrome {
   namespace runtime {
+    const id: string
+    const lastError: { message?: string } | undefined
+    const lastError: { message?: string } | undefined
+
     interface MessageSender {
       tab?: tabs.Tab
       id?: string
@@ -7,6 +11,10 @@ declare namespace chrome {
     }
 
     const onInstalled: {
+      addListener(callback: () => void): void
+    }
+
+    const onStartup: {
       addListener(callback: () => void): void
     }
 
@@ -42,6 +50,7 @@ declare namespace chrome {
     }
 
     function connect(connectInfo?: { name?: string }): Port
+    function connectNative(application: string): Port
 
     const onConnect: {
       addListener(callback: (port: Port) => void): void
@@ -105,13 +114,46 @@ declare namespace chrome {
   }
 
   namespace windows {
+    type WindowState = 'normal' | 'minimized' | 'maximized' | 'fullscreen' | 'locked-fullscreen'
+    type WindowType = 'normal' | 'popup' | 'panel' | 'app' | 'devtools'
+
     interface Window {
       id?: number
       focused: boolean
+      state?: WindowState
+      type?: WindowType
+      left?: number
+      top?: number
+      width?: number
+      height?: number
+      tabs?: tabs.Tab[]
     }
 
+    const WINDOW_ID_NONE: number
+
     function getCurrent(): Promise<Window>
+    function getAll(queryOptions?: {
+      populate?: boolean
+      windowTypes?: WindowType[]
+    }): Promise<Window[]>
     function update(windowId: number, updateInfo: { focused?: boolean }): Promise<Window>
+
+    const onCreated: {
+      addListener(callback: (window: Window) => void): void
+      removeListener(callback: (window: Window) => void): void
+    }
+    const onRemoved: {
+      addListener(callback: (windowId: number) => void): void
+      removeListener(callback: (windowId: number) => void): void
+    }
+    const onFocusChanged: {
+      addListener(callback: (windowId: number) => void): void
+      removeListener(callback: (windowId: number) => void): void
+    }
+    const onBoundsChanged: {
+      addListener(callback: (window: Window) => void): void
+      removeListener(callback: (window: Window) => void): void
+    }
   }
 
   namespace tabs {
@@ -119,6 +161,7 @@ declare namespace chrome {
       id?: number
       index: number
       windowId: number
+      incognito?: boolean
       active: boolean
       pinned: boolean
       discarded?: boolean
@@ -183,8 +226,12 @@ declare namespace chrome {
       removeListener(callback: (tab: Tab) => void): void
     }
     const onRemoved: {
-      addListener(callback: (tabId: number, removeInfo: { windowId: number }) => void): void
-      removeListener(callback: (tabId: number, removeInfo: { windowId: number }) => void): void
+      addListener(
+        callback: (tabId: number, removeInfo: { windowId: number; isWindowClosing: boolean }) => void
+      ): void
+      removeListener(
+        callback: (tabId: number, removeInfo: { windowId: number; isWindowClosing: boolean }) => void
+      ): void
     }
     const onUpdated: {
       addListener(callback: (tabId: number, changeInfo: Record<string, unknown>, tab: Tab) => void): void
@@ -252,6 +299,79 @@ declare namespace chrome {
     const onMoved: {
       addListener(callback: (group: TabGroup) => void): void
       removeListener(callback: (group: TabGroup) => void): void
+    }
+  }
+
+  namespace cookies {
+    type SameSiteStatus = 'no_restriction' | 'lax' | 'strict' | 'unspecified'
+
+    interface CookiePartitionKey {
+      topLevelSite?: string
+      hasCrossSiteAncestor?: boolean
+    }
+
+    interface Cookie {
+      name: string
+      value: string
+      domain: string
+      hostOnly: boolean
+      path: string
+      secure: boolean
+      httpOnly: boolean
+      sameSite: SameSiteStatus
+      session: boolean
+      expirationDate?: number
+      storeId: string
+      partitionKey?: CookiePartitionKey
+    }
+
+    interface SetDetails {
+      url: string
+      name?: string
+      value?: string
+      domain?: string
+      path?: string
+      secure?: boolean
+      httpOnly?: boolean
+      sameSite?: SameSiteStatus
+      expirationDate?: number
+      storeId?: string
+      partitionKey?: CookiePartitionKey
+    }
+
+    interface CookieChangeInfo {
+      removed: boolean
+      cookie: Cookie
+      cause: string
+    }
+
+    interface CookieStore {
+      id: string
+      tabIds: number[]
+    }
+
+    function getAllCookieStores(): Promise<CookieStore[]>
+
+    function get(details: {
+      url: string
+      name: string
+      storeId?: string
+      partitionKey?: CookiePartitionKey
+    }): Promise<Cookie | null>
+
+    function getAll(details: {
+      url?: string
+      domain?: string
+      storeId?: string
+      session?: boolean
+      partitionKey?: CookiePartitionKey
+    }): Promise<Cookie[]>
+
+    function set(details: SetDetails): Promise<Cookie | null>
+
+    const onChanged: {
+      addListener(callback: (changeInfo: CookieChangeInfo) => void): void
+      removeListener(callback: (changeInfo: CookieChangeInfo) => void): void
     }
   }
 

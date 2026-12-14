@@ -1,3 +1,6 @@
+import type { FavoriteShortcut } from './favorites'
+export type { FavoriteShortcut } from './favorites'
+
 export type ThemeMode = 'light' | 'dark'
 export type SearchEngineId = 'google' | 'duckduckgo' | 'bing'
 export type ExtensionInstallSource = 'chrome-import' | 'local-folder'
@@ -46,6 +49,7 @@ export interface TabState {
   canGoForward: boolean
   isInternal: boolean
   isPinned: boolean
+  favoriteId?: string | null
   isSuspended: boolean
   lastActiveAt: number
   order: number
@@ -91,6 +95,40 @@ export interface ProfileConfig {
   sidePanelUrl?: string
   sidePanelWidth?: number
   quickLinks?: QuickLinkItem[]
+  favorites?: FavoriteShortcut[]
+}
+
+export interface AddFavoritePayload {
+  title: string
+  url: string
+  favicon?: string | null
+  color?: string
+  workspaceId?: string
+}
+
+export interface UpdateFavoritePayload {
+  favoriteId: string
+  title?: string
+  url?: string
+  favicon?: string | null
+  color?: string
+}
+
+export interface ReorderFavoritePayload {
+  draggedFavoriteId: string
+  targetFavoriteId: string
+  position: 'before' | 'after'
+}
+
+export interface OpenFavoritePayload {
+  favoriteId: string
+  forceNewTab?: boolean
+}
+
+export interface FavoriteActionResult {
+  ok: boolean
+  favorite?: FavoriteShortcut
+  error?: string
 }
 
 export interface ProfileRecord {
@@ -454,6 +492,7 @@ export interface MoveTabPayload {
   targetPinned?: boolean
   targetGroupId?: string | null
   targetIndex?: number
+  favoriteId?: string | null
 }
 
 export interface TabSwitcherItem {
@@ -537,6 +576,7 @@ export interface BrowserSnapshot {
   theme: ThemeMode
   searchEngineId: SearchEngineId
   quickLinks: QuickLinkItem[]
+  favorites: FavoriteShortcut[]
   isSidebarOpen: boolean
   sidebarWidth: number
 }
@@ -626,6 +666,11 @@ export interface NexoBridgeAPI {
   setSidebar(payload: SidebarUpdatePayload): Promise<void>
   setOverlayVisible(visible: boolean): Promise<void>
   setQuickLinks(quickLinks: QuickLinkItem[]): Promise<void>
+  addFavorite(payload: AddFavoritePayload): Promise<FavoriteActionResult>
+  updateFavorite(payload: UpdateFavoritePayload): Promise<FavoriteActionResult>
+  removeFavorite(favoriteId: string): Promise<FavoriteActionResult>
+  reorderFavorite(payload: ReorderFavoritePayload): Promise<FavoriteActionResult>
+  openFavorite(payload: OpenFavoritePayload): Promise<void>
   createProfile(payload: CreateProfilePayload): Promise<ProfileActionResult>
   updateProfile(payload: UpdateProfilePayload): Promise<ProfileActionResult>
   deleteProfile(profileId: string): Promise<ProfileActionResult>

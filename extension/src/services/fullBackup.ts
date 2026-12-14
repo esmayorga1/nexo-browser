@@ -1,4 +1,11 @@
 import { z } from 'zod'
+import { DEFAULT_WORKSPACE_ID } from '@shared/constants'
+import {
+  MAX_FAVORITE_SHORTCUTS_TOTAL,
+  normalizeFavoriteUrl,
+  resolveFavoriteFavicon,
+  type FavoriteShortcut
+} from '@shared/favorites'
 import { isAllowedRemoteUrl } from '@shared/url'
 import { accentColorSchema } from '@shared/validation'
 import type {
@@ -39,6 +46,7 @@ const workspaceSchema = z.object({
   name: z.string().trim().min(1).max(40),
   color: accentColorSchema.catch('#2563eb'),
   savedTabs: z.array(savedTabSnapshotSchema).max(500).default([]),
+  savedPinnedTabs: z.array(savedTabSnapshotSchema).max(200).optional().default([]),
   createdAt: z.number().finite().nonnegative().optional().default(0)
 })
 
@@ -74,8 +82,18 @@ const activeSessionBackupSchema = z.object({
   workspaceId: z.string().min(1).max(128),
   workspaceName: z.string().trim().min(1).max(40),
   savedAt: z.number().finite().nonnegative(),
+  activeTabUrl: z.string().max(4096).nullable().optional().default(null),
   pinnedTabs: z.array(savedTabSnapshotSchema).max(200).default([]),
   tabs: z.array(savedTabSnapshotSchema).max(500).default([])
+})
+
+const favoriteShortcutSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().trim().min(1).max(60),
+  url: z.string().trim().min(1).max(4096),
+  favicon: z.string().max(4096).nullable().optional().default(null),
+  color: accentColorSchema.optional(),
+  workspaceId: z.string().min(1).max(128).optional()
 })
 
 export const nexoFullBackupSchema = z.object({
@@ -85,6 +103,7 @@ export const nexoFullBackupSchema = z.object({
   activeWorkspaceId: z.string().min(1).max(128),
   workspaces: z.array(workspaceSchema).min(1).max(50),
   hiddenCollections: z.array(hiddenCollectionSchema).max(200).default([]),
+  favorites: z.array(favoriteShortcutSchema).max(MAX_FAVORITE_SHORTCUTS_TOTAL).default([]),
   tools: z
     .object({
       categories: z.array(toolCategorySchema).max(100),
@@ -94,7 +113,9 @@ export const nexoFullBackupSchema = z.object({
   settings: z
     .object({
       theme: z.enum(['light', 'dark']).default('light'),
-      autoSuspendMinutes: z.number().int().min(0).max(1440).default(30)
+      autoSuspendMinutes: z.number().int().min(0).max(1440).default(0),
+      autoRestoreSessionOnStartup: z.boolean().optional().default(true),
+      keepSessionsAcrossRestart: z.boolean().optional().default(true)
     })
     .optional(),
   lastSessionBackup: activeSessionBackupSchema.nullable().optional()
@@ -129,6 +150,49 @@ function sanitizeSavedTabs(rawTabs: readonly SavedTabSnapshot[]): SavedTabSnapsh
 }
 
 /**
+ * Detecta URLs temporales de autorización OAuth/SSO (p. ej. login.microsoftonline.com/.../authorize
+ * con state/nonce efímero) y, si incluyen un destino limpio en `scope` o `redirect_uri`,
+ * resuelve la URL real de la aplicación para no reabrir pantallas caducadas de «Iniciar sesión».
+ */
+export function normalizeBackupTabUrl(rawUrl: string): string {
+  if (!isAllowedRemoteUrl(rawUrl)) return rawUrl
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    const pathLower = parsed.pathname.toLowerCase()
+
+    if (
+      (host === 'login.microsoftonline.com' || host === 'login.live.com') &&
+      (pathLower.includes('/oauth2/') || pathLower.includes('/authorize'))
+    ) {
+      const scope = parsed.searchParams.get('scope') ?? ''
+      const redirectUri = parsed.searchParams.get('redirect_uri') ?? ''
+      if (scope.includes('outlook.cloud.microsoft') || redirectUri.includes('outlook.cloud.microsoft')) {
+        return 'https://outlook.cloud.microsoft/mail/'
+      }
+      if (scope.includes('outlook.office.com') || redirectUri.includes('outlook.office.com')) {
+        return 'https://outlook.office.com/mail/'
+      }
+      if (scope.includes('outlook.live.com') || redirectUri.includes('outlook.live.com')) {
+        return 'https://outlook.live.com/mail/'
+      }
+      if (scope.includes('teams.cloud.microsoft') || redirectUri.includes('teams.cloud.microsoft')) {
+        return 'https://teams.cloud.microsoft/'
+      }
+      if (redirectUri && isAllowedRemoteUrl(redirectUri)) {
+        const target = new URL(redirectUri)
+        if (target.hostname.toLowerCase() !== host) {
+          return `${target.origin}/`
+        }
+      }
+    }
+    return rawUrl
+  } catch {
+    return rawUrl
+  }
+}
+
+/**
  * Crea un respaldo de la sesión activa (fijadas + normales + colecciones con nombre/color).
  * Devuelve null si no hay al menos una pestaña web http(s) real para evitar sobrescribir
  * una sesión anterior valiosa cuando Chrome arranca vacío con solo "Nueva pestaña".
@@ -142,15 +206,21 @@ export function buildActiveSessionBackup(
 ): ActiveSessionBackup | null {
   const pinnedTabs: SavedTabSnapshot[] = tabs
     .filter((tab) => tab.pinned && isAllowedRemoteUrl(tab.url))
-    .map((tab) => ({
-      title: tab.title || tab.url,
-      url: tab.url,
-      favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
-      groupName: null,
-      groupColor: null
-    }))
+    .map((tab) => {
+      const normalizedUrl = normalizeBackupTabUrl(tab.url)
+      return {
+        title: tab.title || normalizedUrl,
+        url: normalizedUrl,
+        favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
+        groupName: null,
+        groupColor: null
+      }
+    })
 
-  const normalAndGroupedTabs = buildSnapshotsFromTabs(tabs, groups)
+  const normalAndGroupedTabs = buildSnapshotsFromTabs(tabs, groups).map((snap) => ({
+    ...snap,
+    url: snap.url ? normalizeBackupTabUrl(snap.url) : snap.url
+  }))
   const hasAnyRealWebTab =
     pinnedTabs.length > 0 || normalAndGroupedTabs.some((t) => isAllowedRemoteUrl(t.url))
 
@@ -158,10 +228,13 @@ export function buildActiveSessionBackup(
     return null
   }
 
+  const activeTab = tabs.find((tab) => tab.active && isAllowedRemoteUrl(tab.url))
+
   return {
     workspaceId,
     workspaceName: workspaceName.trim() || 'General',
     savedAt: now,
+    activeTabUrl: activeTab ? normalizeBackupTabUrl(activeTab.url) : null,
     pinnedTabs,
     tabs: normalAndGroupedTabs
   }
@@ -215,6 +288,7 @@ export function exportFullExtensionBackupToJson(
     activeWorkspaceId: state.activeWorkspaceId,
     workspaces: state.workspaces,
     hiddenCollections: state.hiddenCollections,
+    favorites: state.favorites ?? [],
     tools: state.tools,
     settings: state.settings,
     lastSessionBackup: liveBackup ?? state.lastSessionBackup ?? null
@@ -258,6 +332,9 @@ export function importFullExtensionBackupFromJson(
     name: ws.name,
     color: ws.color,
     savedTabs: sanitizeSavedTabs(ws.savedTabs),
+    savedPinnedTabs: sanitizeSavedTabs(ws.savedPinnedTabs ?? []).filter((t) =>
+      isAllowedRemoteUrl(t.url)
+    ),
     createdAt: ws.createdAt || Date.now()
   }))
 
@@ -319,30 +396,64 @@ export function importFullExtensionBackupFromJson(
     )
     const tabs = sanitizeSavedTabs(data.lastSessionBackup.tabs)
     if (pinnedTabs.length > 0 || tabs.length > 0) {
+      const safeActiveUrl =
+        data.lastSessionBackup.activeTabUrl && isAllowedRemoteUrl(data.lastSessionBackup.activeTabUrl)
+          ? data.lastSessionBackup.activeTabUrl
+          : null
       safeSessionBackup = {
         workspaceId: validWsIds.has(data.lastSessionBackup.workspaceId)
           ? data.lastSessionBackup.workspaceId
           : activeWorkspaceId,
         workspaceName: data.lastSessionBackup.workspaceName,
         savedAt: data.lastSessionBackup.savedAt,
+        activeTabUrl: safeActiveUrl,
         pinnedTabs,
         tabs
       }
     }
   }
 
+  const seenFavKeys = new Set<string>()
+  const safeFavorites: FavoriteShortcut[] = (data.favorites ?? [])
+    .map((fav): FavoriteShortcut | null => {
+      const normalizedUrl = normalizeFavoriteUrl(fav.url)
+      if (!normalizedUrl) return null
+      const wsId =
+        fav.workspaceId && validWsIds.has(fav.workspaceId)
+          ? fav.workspaceId
+          : validWsIds.has(DEFAULT_WORKSPACE_ID)
+            ? DEFAULT_WORKSPACE_ID
+            : activeWorkspaceId
+      const key = `${wsId}::${normalizedUrl.toLowerCase()}`
+      if (seenFavKeys.has(key)) return null
+      seenFavKeys.add(key)
+      return {
+        id: fav.id,
+        title: fav.title.trim().slice(0, 60),
+        url: normalizedUrl,
+        favicon: resolveFavoriteFavicon(normalizedUrl, fav.favicon),
+        workspaceId: wsId,
+        ...(fav.color ? { color: fav.color } : {})
+      }
+    })
+    .filter((fav): fav is FavoriteShortcut => fav !== null)
+    .slice(0, MAX_FAVORITE_SHORTCUTS_TOTAL)
+
   const state: PersistedNexoExtensionState = {
     version: 1,
     activeWorkspaceId,
     workspaces: safeWorkspaces,
     hiddenCollections: safeHiddenCollections,
+    favorites: safeFavorites,
     tools: {
       categories: safeCategories,
       items: safeToolsItems
     },
     settings: {
       theme: data.settings?.theme ?? 'light',
-      autoSuspendMinutes: data.settings?.autoSuspendMinutes ?? 30
+      autoSuspendMinutes: data.settings?.autoSuspendMinutes ?? 0,
+      autoRestoreSessionOnStartup: data.settings?.autoRestoreSessionOnStartup !== false,
+      keepSessionsAcrossRestart: data.settings?.keepSessionsAcrossRestart !== false
     },
     lastSessionBackup: safeSessionBackup
   }

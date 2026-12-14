@@ -21,6 +21,7 @@ import {
   chromeExtensionIdSchema,
   entityIdSchema,
   extensionIdSchema,
+  favoritesListSchema,
   groupIdSchema,
   groupNameSchema,
   managedPermissionSchema,
@@ -74,7 +75,8 @@ const profileConfigSchema = z.object({
   autoSuspendMinutes: autoSuspendMinutesSchema.optional(),
   sidePanelUrl: z.string().max(4096).optional(),
   sidePanelWidth: sidePanelWidthSchema.optional(),
-  quickLinks: quickLinksListSchema.optional()
+  quickLinks: quickLinksListSchema.optional(),
+  favorites: favoritesListSchema.optional()
 })
 
 const persistedWorkspaceRecordSchema = z.object({

@@ -1,13 +1,31 @@
 import { isAllowedRemoteUrl } from '@shared/url'
-import { buildActiveSessionBackup } from '../services/fullBackup'
+import {
+  buildActiveSessionBackup,
+  hasRecoverableSessionMismatch,
+  normalizeBackupTabUrl
+} from '../services/fullBackup'
 import { recordMruActivation, removeMruTab } from '../services/mruHistory'
-import { loadPersistedExtensionState, savePersistedExtensionState } from '../services/storage'
-import { queryCurrentWindowState } from '../services/chromeTabsBridge'
-import type { PersistedNexoExtensionState } from '../types/extension'
+import { loadPersistedExtensionState, saveSessionBackupOnly } from '../services/storage'
+import {
+  queryBestNormalWindowState,
+  restoreSessionBackupTabs
+} from '../services/chromeTabsBridge'
+import {
+  countRemainingNormalSessionCookies,
+  persistAllNormalSessionCookies,
+  persistSingleSessionCookie,
+  shouldPersistSessionCookie
+} from '../services/sessionCookieKeeper'
+import { isSensitiveSessionUrl } from '../services/workspacesAndCollections'
+import { createProfileManagerService } from './profileManagerBridge'
+import type {
+  LocalProfileManagerPrefs,
+  OutgoingHostCommand
+} from '../services/profileManagerProtocol'
 
-const STORAGE_KEY = 'nexo_extension_state_v1'
 const MRU_STORAGE_KEY = 'nexo_mru_by_window_v1'
 const THUMBNAILS_SESSION_KEY = 'nexo_tab_thumbnails_v1'
+const STARTUP_RESTORE_SESSION_KEY = 'nexo_startup_restore_done_v1'
 const AUTO_SUSPEND_ALARM = 'nexo-auto-suspend-sweep'
 const CONTEXT_MENU_TOGGLE_ID = 'nexo-toggle-sidepanel'
 const SIDEPANEL_PORT_PREFIX = 'nexo-sidepanel:'
@@ -16,6 +34,23 @@ const MAX_STORED_THUMBNAILS = 24
 const openPanelsByWindow = new Map<number, chrome.runtime.Port>()
 let sessionBackupTimer: ReturnType<typeof setTimeout> | null = null
 let thumbnailCaptureTimer: ReturnType<typeof setTimeout> | null = null
+let sessionCookieSyncTimer: ReturnType<typeof setTimeout> | null = null
+let isRestoringStartupSession = false
+let startupRestoreInFlight = false
+const recentPersistedCookies = new Map<string, number>()
+const pendingCookiePersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function broadcastToOpenPanels(message: unknown): void {
+  for (const [winId, port] of openPanelsByWindow.entries()) {
+    try {
+      port.postMessage(message)
+    } catch {
+      openPanelsByWindow.delete(winId)
+    }
+  }
+}
+
+const profileManager = createProfileManagerService(broadcastToOpenPanels)
 
 async function captureActiveTabThumbnail(windowId: number, tabId: number): Promise<void> {
   if (!chrome.storage?.session || !chrome.tabs?.captureVisibleTab) return
@@ -80,8 +115,9 @@ async function removeTabThumbnail(tabId: number): Promise<void> {
 }
 
 async function captureActiveSessionBackup(): Promise<void> {
+  if (isRestoringStartupSession) return
   try {
-    const { tabs, groups } = await queryCurrentWindowState()
+    const { tabs, groups } = await queryBestNormalWindowState()
     if (tabs.length === 0) return
 
     const state = await loadPersistedExtensionState()
@@ -95,23 +131,122 @@ async function captureActiveSessionBackup(): Promise<void> {
       return
     }
 
-    await savePersistedExtensionState({
-      ...state,
-      lastSessionBackup: nextBackup
-    })
+    // Guardar en la llave dedicada para no interferir jamás con Favoritos, Espacios o Herramientas
+    await saveSessionBackupOnly(nextBackup)
   } catch {
     // No interrumpir el service worker ante errores transitorios de ventana cerrada
   }
 }
 
 function scheduleSessionBackup(): void {
+  if (isRestoringStartupSession) return
   if (sessionBackupTimer !== null) {
     clearTimeout(sessionBackupTimer)
   }
   sessionBackupTimer = setTimeout(() => {
     sessionBackupTimer = null
     void captureActiveSessionBackup()
-  }, 1500)
+  }, 1000)
+}
+
+/**
+ * Convierte a persistentes TODAS las cookies efímeras (`session: true`) del perfil normal
+ * (ChatGPT, Notion .com/.so, OneDrive/SharePoint, Outlook, Gmail y cualquier SSO corporativo)
+ * dentro del almacén nativo cifrado de Chrome para que sobrevivan al cierre con la X.
+ */
+async function syncSessionCookiesForActiveProfile(): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.cookies) return
+  try {
+    const state = await loadPersistedExtensionState()
+    if (state.settings.keepSessionsAcrossRestart === false) return
+
+    const result = await persistAllNormalSessionCookies()
+    if (chrome.storage?.session && (result.updated > 0 || result.failed > 0)) {
+      await chrome.storage.session.set({
+        nexo_persisted_cookies_stats_v1: {
+          updated: result.updated,
+          failed: result.failed,
+          lastSyncAt: Date.now()
+        }
+      })
+    }
+  } catch {
+    // Nunca interrumpir el service worker ante errores transitorios
+  }
+}
+
+function scheduleSessionCookieSync(delayMs = 350): void {
+  if (sessionCookieSyncTimer !== null) {
+    clearTimeout(sessionCookieSyncTimer)
+  }
+  sessionCookieSyncTimer = setTimeout(() => {
+    sessionCookieSyncTimer = null
+    void syncSessionCookiesForActiveProfile()
+  }, delayMs)
+}
+
+/**
+ * Si Chrome se cerró por error y se vuelve a abrir vacío (solo "Nueva pestaña"),
+ * restaura automáticamente todas las pestañas fijadas, pestañas abiertas, colecciones
+ * y la última pestaña activa del respaldo. Se ejecuta como máximo 1 vez por arranque de Chrome.
+ */
+async function tryAutoRestoreSessionOnStartup(): Promise<void> {
+  if (isRestoringStartupSession || startupRestoreInFlight) return
+  if (!chrome.storage?.session) return
+
+  startupRestoreInFlight = true
+  try {
+    const marker = await chrome.storage.session.get<Record<string, unknown>>(
+      STARTUP_RESTORE_SESSION_KEY
+    )
+    if (marker[STARTUP_RESTORE_SESSION_KEY] === true) {
+      return
+    }
+
+    const state = await loadPersistedExtensionState()
+    if (state.settings.autoRestoreSessionOnStartup === false || !state.lastSessionBackup) {
+      await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
+      return
+    }
+
+    // Dar margen breve a Chrome para crear su ventana inicial y restaurar pestañas nativas si corresponde
+    await new Promise((resolve) => setTimeout(resolve, 650))
+
+    const { windowId, tabs } = await queryBestNormalWindowState()
+    if (windowId === null) {
+      // Aún no existe ventana normal abierta: NO marcar como hecho para que windows.onCreated lo intente
+      return
+    }
+
+    await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: true })
+
+    if (!hasRecoverableSessionMismatch(tabs, state.lastSessionBackup)) {
+      // Aunque Chrome ya restauró las pestañas (restore_on_startup: 1), sanar pestañas
+      // atascadas en URLs caducadas de login.microsoftonline.com/.../authorize hacia la app real
+      for (const tab of tabs) {
+        const cleanedUrl = normalizeBackupTabUrl(tab.url)
+        if (cleanedUrl !== tab.url && isAllowedRemoteUrl(cleanedUrl)) {
+          try {
+            await chrome.tabs.update(tab.id, { url: cleanedUrl })
+          } catch {
+            // Ignorar si la pestaña ya cambió
+          }
+        }
+      }
+      return
+    }
+
+    isRestoringStartupSession = true
+    try {
+      await restoreSessionBackupTabs(state.lastSessionBackup, tabs, windowId)
+    } finally {
+      isRestoringStartupSession = false
+    }
+  } catch {
+    isRestoringStartupSession = false
+  } finally {
+    startupRestoreInFlight = false
+  }
 }
 
 type MruMap = Record<string, number[]>
@@ -240,11 +375,20 @@ function ensureAutoSuspendAlarm(): void {
 
 async function runAutoSuspendSweep(): Promise<void> {
   try {
-    const raw = await chrome.storage.local.get<Record<string, PersistedNexoExtensionState>>(STORAGE_KEY)
-    const state = raw[STORAGE_KEY]
-    const thresholdMinutes = state?.settings?.autoSuspendMinutes ?? 0
+    const state = await loadPersistedExtensionState()
+    const thresholdMinutes = state.settings.autoSuspendMinutes ?? 0
     if (thresholdMinutes <= 0) {
       return
+    }
+
+    const favoriteOrigins = new Set<string>()
+    for (const fav of state.favorites ?? []) {
+      if (!isAllowedRemoteUrl(fav.url)) continue
+      try {
+        favoriteOrigins.add(new URL(fav.url).origin.toLowerCase())
+      } catch {
+        // Ignorar URLs inválidas
+      }
     }
 
     const thresholdMs = thresholdMinutes * 60_000
@@ -264,6 +408,17 @@ async function runAutoSuspendSweep(): Promise<void> {
       const tabUrl = tab.url ?? ''
       if (!isAllowedRemoteUrl(tabUrl)) {
         continue
+      }
+      // Nunca suspender correo web, SSO/autenticación, videollamadas ni Favoritos 3×3
+      if (isSensitiveSessionUrl(tabUrl)) {
+        continue
+      }
+      try {
+        if (favoriteOrigins.has(new URL(tabUrl).origin.toLowerCase())) {
+          continue
+        }
+      } catch {
+        // Continuar
       }
       const lastAccessed = tab.lastAccessed ?? now
       if (now - lastAccessed >= thresholdMs) {
@@ -338,31 +493,188 @@ chrome.runtime.onInstalled.addListener(() => {
   void configureSidePanelBehavior()
   ensureAutoSuspendAlarm()
   ensureContextMenu()
+  profileManager.initialize()
+})
+
+chrome.runtime.onStartup?.addListener(() => {
+  void tryAutoRestoreSessionOnStartup()
 })
 
 void configureSidePanelBehavior()
 ensureAutoSuspendAlarm()
 ensureContextMenu()
+profileManager.initialize()
+void tryAutoRestoreSessionOnStartup()
+scheduleSessionCookieSync(1200)
+
+// Detectar cierre de todas las ventanas del perfil con la X (incluso si Chrome sigue en segundo plano)
+if (chrome.windows) {
+  chrome.windows.onRemoved?.addListener(() => {
+    void (async () => {
+      try {
+        const remaining = await chrome.windows.getAll({ windowTypes: ['normal'] })
+        if (remaining.length === 0 && chrome.storage?.session) {
+          await chrome.storage.session.set({ [STARTUP_RESTORE_SESSION_KEY]: false })
+        }
+      } catch {
+        // Ignorar errores transitorios
+      }
+    })()
+  })
+
+  chrome.windows.onCreated?.addListener((win) => {
+    if (win.type && win.type !== 'normal') return
+    void (async () => {
+      try {
+        const normalWindows = await chrome.windows.getAll({ windowTypes: ['normal'] })
+        if (normalWindows.length === 1) {
+          await tryAutoRestoreSessionOnStartup()
+        }
+      } catch {
+        // Ignorar errores transitorios
+      }
+    })()
+  })
+}
+
+// Persistir DE INMEDIATO cualquier cookie de sesión nueva o actualizada (ChatGPT, Notion, Microsoft/Outlook, SSO)
+// Nota: la clave de deduplicación incluye el tamaño y huella ligera del valor para que
+// un reemplazo real de token (p. ej. ESTSAUTH tras MFA en login.microsoftonline.com)
+// NUNCA sea bloqueado por el cooldown de una escritura anterior.
+function quickValueFingerprint(value: string): string {
+  let hash = 2166136261
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${value.length}:${(hash >>> 0).toString(16)}`
+}
+
+if (chrome.cookies?.onChanged) {
+  chrome.cookies.onChanged.addListener((changeInfo) => {
+    const cookie = changeInfo.cookie
+    const cookieSlotKey = `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.partitionKey?.topLevelSite ?? ''}`
+
+    // Si el sitio eliminó o actualizó una cookie, cancelar cualquier escritura pendiente de esa ranura
+    // para jamás resucitar cookies borradas ni sobrescribir tokens recién rotados durante OAuth/SSO.
+    const existingTimer = pendingCookiePersistTimers.get(cookieSlotKey)
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer)
+      pendingCookiePersistTimers.delete(cookieSlotKey)
+    }
+
+    if (changeInfo.removed) return
+    if (!shouldPersistSessionCookie(cookie)) return
+
+    const valueKey = `${cookieSlotKey}|${quickValueFingerprint(cookie.value)}`
+    const now = Date.now()
+    const last = recentPersistedCookies.get(valueKey)
+    if (last && now - last < 10_000) return
+
+    const timer = setTimeout(() => {
+      pendingCookiePersistTimers.delete(cookieSlotKey)
+      recentPersistedCookies.set(valueKey, Date.now())
+      if (recentPersistedCookies.size > 800) {
+        recentPersistedCookies.clear()
+      }
+
+      void (async () => {
+        try {
+          const state = await loadPersistedExtensionState()
+          if (state.settings.keepSessionsAcrossRestart === false) return
+          await persistSingleSessionCookie(cookie)
+        } catch {
+          // Ignorar errores transitorios
+        }
+      })()
+    }, 700)
+
+    pendingCookiePersistTimers.set(cookieSlotKey, timer)
+  })
+}
+
+chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+  const message = rawMessage as {
+    type?: string
+    command?: Omit<OutgoingHostCommand, 'installationId' | 'extensionId'>
+    patch?: Partial<Pick<LocalProfileManagerPrefs, 'showTabCounters' | 'showCompactBarWhenUnregistered'>>
+  } | null
+
+  if (!message || typeof message.type !== 'string') {
+    return
+  }
+
+  if (message.type === 'NEXO_PM_GET_STATE') {
+    void profileManager.getRuntimeState().then((state) => sendResponse({ ok: true, state }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_RECONNECT') {
+    void profileManager.reconnect().then((state) => sendResponse({ ok: true, state }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_UPDATE_LOCAL_PREFS' && message.patch) {
+    void profileManager
+      .updateLocalPrefs(message.patch)
+      .then((localPrefs) => sendResponse({ ok: true, localPrefs }))
+    return true
+  }
+
+  if (message.type === 'NEXO_PM_COMMAND' && message.command) {
+    void profileManager.sendCommand(message.command).then((result) => sendResponse({ ok: true, result }))
+    return true
+  }
+
+  if (message.type === 'NEXO_SYNC_SESSION_COOKIES_NOW') {
+    void (async () => {
+      try {
+        const res = await persistAllNormalSessionCookies()
+        const remaining = await countRemainingNormalSessionCookies()
+        sendResponse({ ok: true, updated: res.updated, failed: res.failed, remaining })
+      } catch {
+        sendResponse({ ok: false, updated: 0, failed: 0, remaining: 0 })
+      }
+    })()
+    return true
+  }
+})
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
   void handleTabActivated(activeInfo.windowId, activeInfo.tabId)
   scheduleThumbnailCapture(activeInfo.windowId, activeInfo.tabId, 280)
   scheduleSessionBackup()
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   void handleTabRemoved(removeInfo.windowId, tabId)
   void removeTabThumbnail(tabId)
-  scheduleSessionBackup()
+  if (removeInfo.isWindowClosing) {
+    // Jamás sobrescribir el respaldo mientras Chrome cierra la ventana y destruye pestañas una a una
+    if (sessionBackupTimer !== null) {
+      clearTimeout(sessionBackupTimer)
+      sessionBackupTimer = null
+    }
+  } else {
+    scheduleSessionBackup()
+  }
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onCreated.addListener(() => {
   scheduleSessionBackup()
+  profileManager.scheduleStateSync()
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.active) {
-    scheduleThumbnailCapture(tab.windowId, tabId, 450)
+  if (changeInfo.status === 'complete') {
+    if (tab.active) {
+      scheduleThumbnailCapture(tab.windowId, tabId, 450)
+    }
+    if (!tab.incognito && isAllowedRemoteUrl(tab.url ?? '')) {
+      scheduleSessionCookieSync(900)
+    }
   }
   if ('url' in changeInfo || 'pinned' in changeInfo || 'groupId' in changeInfo || 'title' in changeInfo) {
     scheduleSessionBackup()
@@ -392,6 +704,16 @@ chrome.commands.onCommand.addListener((command, tab) => {
 
   if (command === 'open-mru-switcher') {
     void openPanelAndNotify('NEXO_OPEN_MRU_SWITCHER', tab?.windowId)
+    return
+  }
+
+  if (command === 'restore-all-profile-windows') {
+    void profileManager.sendCommand({ type: 'restore_all_windows' })
+    return
+  }
+
+  if (command === 'open-profile-settings') {
+    void openPanelAndNotify('NEXO_OPEN_PROFILE_SETTINGS', tab?.windowId)
   }
 })
 
@@ -399,5 +721,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AUTO_SUSPEND_ALARM) {
     void runAutoSuspendSweep()
     void captureActiveSessionBackup()
+    void syncSessionCookiesForActiveProfile()
   }
 })

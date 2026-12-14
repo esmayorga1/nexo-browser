@@ -40,29 +40,91 @@ export function createDefaultPersistedState(now = Date.now()): PersistedNexoExte
       }
     ],
     hiddenCollections: [],
+    favorites: [],
     tools: createDefaultToolsLibrary(now),
     settings: {
       theme: 'light',
-      autoSuspendMinutes: 30
+      autoSuspendMinutes: 0,
+      autoRestoreSessionOnStartup: true,
+      keepSessionsAcrossRestart: true
     },
     lastSessionBackup: null
   }
 }
 
-export function isTabEligibleForDiscard(tab: LiveChromeTab): boolean {
+const SENSITIVE_SESSION_HOST_PATTERN =
+  /(^|\.)(chatgpt\.com|openai\.com|notion\.com|notion\.so|notion\.site|sharepoint\.com|onedrive\.com|cloud\.microsoft|office\.com|msftauth\.net|mail\.google\.com|outlook\.live\.com|outlook\.office\.com|outlook\.office365\.com|mail\.yahoo\.com|mail\.proton\.me|proton\.me|protonmail\.com|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|zoom\.us|web\.whatsapp\.com|discord\.com|app\.slack\.com|accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com)$/i
+
+const SENSITIVE_SESSION_PREFIX_PATTERN =
+  /^(webmail|correo|mail|zimbra|roundcube|exchange|login|sso|auth|signin|oauth|id)\./i
+
+/**
+ * Identifica URLs de correo web, videollamadas o inicios de sesión (SSO/OAuth)
+ * que jamás deben suspenderse automáticamente con chrome.tabs.discard para evitar
+ * recargas forzadas que cierren la sesión activa.
+ */
+export function isSensitiveSessionUrl(rawUrl: string): boolean {
+  if (!isAllowedRemoteUrl(rawUrl)) return false
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    if (SENSITIVE_SESSION_HOST_PATTERN.test(host) || SENSITIVE_SESSION_PREFIX_PATTERN.test(host)) {
+      return true
+    }
+    const pathLower = parsed.pathname.toLowerCase()
+    if (
+      pathLower.includes('/webmail') ||
+      pathLower.includes('/owa') ||
+      pathLower.includes('/roundcube') ||
+      pathLower.includes('/zimbra')
+    ) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isTabEligibleForDiscard(
+  tab: LiveChromeTab,
+  protectedUrls?: readonly string[]
+): boolean {
   if (tab.active || tab.pinned || tab.discarded || tab.audible) {
     return false
   }
-  return isAllowedRemoteUrl(tab.url)
+  if (!isAllowedRemoteUrl(tab.url)) {
+    return false
+  }
+  if (isSensitiveSessionUrl(tab.url)) {
+    return false
+  }
+  if (protectedUrls && protectedUrls.length > 0) {
+    try {
+      const tabOrigin = new URL(tab.url).origin.toLowerCase()
+      for (const favUrl of protectedUrls) {
+        if (!isAllowedRemoteUrl(favUrl)) continue
+        if (new URL(favUrl).origin.toLowerCase() === tabOrigin) {
+          return false
+        }
+      }
+    } catch {
+      // Ignorar URLs malformadas en el listado auxiliar
+    }
+  }
+  return true
 }
 
-export function computeMemorySummary(tabs: readonly LiveChromeTab[]): ExtensionMemorySummary {
+export function computeMemorySummary(
+  tabs: readonly LiveChromeTab[],
+  protectedUrls?: readonly string[]
+): ExtensionMemorySummary {
   let suspendedCount = 0
   let eligibleToSuspendCount = 0
   for (const tab of tabs) {
     if (tab.discarded) {
       suspendedCount += 1
-    } else if (isTabEligibleForDiscard(tab)) {
+    } else if (isTabEligibleForDiscard(tab, protectedUrls)) {
       eligibleToSuspendCount += 1
     }
   }
@@ -183,9 +245,26 @@ export function deleteWorkspaceRecord(
       ...state,
       activeWorkspaceId: nextActiveId,
       workspaces: remaining,
-      hiddenCollections: state.hiddenCollections.filter((c) => c.workspaceId !== workspaceId)
+      hiddenCollections: state.hiddenCollections.filter((c) => c.workspaceId !== workspaceId),
+      favorites: (state.favorites ?? []).filter(
+        (fav) => (fav.workspaceId ?? DEFAULT_WORKSPACE_ID) !== workspaceId
+      )
     }
   }
+}
+
+export function buildPinnedSnapshotsFromTabs(
+  tabs: readonly LiveChromeTab[]
+): SavedTabSnapshot[] {
+  return tabs
+    .filter((tab) => tab.pinned && isAllowedRemoteUrl(tab.url))
+    .map((tab) => ({
+      title: tab.title || tab.url,
+      url: tab.url,
+      favicon: tab.favicon && isAllowedRemoteUrl(tab.favicon) ? tab.favicon : null,
+      groupName: null,
+      groupColor: null
+    }))
 }
 
 function isNewTabUrl(rawUrl: string): boolean {

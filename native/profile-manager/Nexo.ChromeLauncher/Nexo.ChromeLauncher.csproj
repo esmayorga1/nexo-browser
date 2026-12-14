@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Nexo.ChromeLauncher</AssemblyName>
+    <RootNamespace>Nexo.ChromeLauncher</RootNamespace>
+    <ApplicationIcon>..\..\..\resources\icon.ico</ApplicationIcon>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Nexo.ProfileHost.Win32\Nexo.ProfileHost.Win32.csproj" />
+  </ItemGroup>
+</Project>
