@@ -22,7 +22,8 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
 $projects = @(
     @{ Name = "Bridge"; Path = Join-Path $nativeRoot "Nexo.ProfileHost.Bridge\Nexo.ProfileHost.Bridge.csproj" },
-    @{ Name = "Coordinator"; Path = Join-Path $nativeRoot "Nexo.ProfileHost.Coordinator\Nexo.ProfileHost.Coordinator.csproj" }
+    @{ Name = "Coordinator"; Path = Join-Path $nativeRoot "Nexo.ProfileHost.Coordinator\Nexo.ProfileHost.Coordinator.csproj" },
+    @{ Name = "ChromeLauncher"; Path = Join-Path $nativeRoot "Nexo.ChromeLauncher\Nexo.ChromeLauncher.csproj" }
 )
 
 Write-Host "Compilando Profile Manager Host ($Configuration)..." -ForegroundColor Cyan
