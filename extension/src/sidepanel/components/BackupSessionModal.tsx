@@ -39,6 +39,9 @@ export function BackupSessionModal(): JSX.Element | null {
   const setKeepSessionsAcrossRestart = useNexoExtensionStore(
     (s) => s.setKeepSessionsAcrossRestart
   )
+  const protectActiveSessionCookiesNow = useNexoExtensionStore(
+    (s) => s.protectActiveSessionCookiesNow
+  )
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -150,7 +153,16 @@ export function BackupSessionModal(): JSX.Element | null {
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#d6dbe5] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#334155] hover:bg-[#eef2f7] dark:border-[#2e3545] dark:bg-[#191e29] dark:text-[#e2e8f0] dark:hover:bg-[#242b3b]"
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>Guardar ahora</span>
+                <span>Guardar pestañas</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void protectActiveSessionCookiesNow()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Asegurar sesiones</span>
               </button>
 
               <button

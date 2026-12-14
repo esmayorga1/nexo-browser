@@ -115,6 +115,7 @@ interface NexoExtensionStore {
   openSiteDataSettings: () => Promise<void>
   setAutoRestoreSessionOnStartup: (enabled: boolean) => Promise<void>
   setKeepSessionsAcrossRestart: (enabled: boolean) => Promise<void>
+  protectActiveSessionCookiesNow: () => Promise<{ updated: number; failed: number; remaining: number }>
   saveCurrentSessionBackupNow: () => Promise<boolean>
   restoreLastSessionBackup: () => Promise<boolean>
   exportFullBackupJson: () => string
@@ -584,6 +585,34 @@ export const useNexoExtensionStore = create<NexoExtensionStore>((set, get) => {
           ? 'Protección de sesiones activada: ChatGPT, Notion y correos se conservarán al cerrar con la X.'
           : 'Protección de cookies de sesión desactivada.'
       )
+    },
+    protectActiveSessionCookiesNow: async () => {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+        return { updated: 0, failed: 0, remaining: 0 }
+      }
+      try {
+        const res = await chrome.runtime.sendMessage<{
+          ok?: boolean
+          updated?: number
+          failed?: number
+          remaining?: number
+        }>({ type: 'NEXO_SYNC_SESSION_COOKIES_NOW' })
+        const updated = res?.updated ?? 0
+        const failed = res?.failed ?? 0
+        const remaining = res?.remaining ?? 0
+        showFeedback(
+          failed > 0 ? 'error' : 'info',
+          updated > 0
+            ? `Sesiones protegidas: ${updated} cookie(s) de sesión convertidas a persistentes (pendientes: ${remaining}).`
+            : remaining === 0
+              ? 'Todas tus sesiones activas ya están guardadas como persistentes en Chrome.'
+              : `Quedan ${remaining} cookie(s) efímeras sin convertir (errores: ${failed}).`
+        )
+        return { updated, failed, remaining }
+      } catch {
+        showFeedback('error', 'No se pudo verificar el estado de cookies de sesión.')
+        return { updated: 0, failed: 0, remaining: 0 }
+      }
     },
     saveCurrentSessionBackupNow: async () => {
       const { persisted, tabs, groups } = get()

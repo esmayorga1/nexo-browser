@@ -7,6 +7,7 @@ import {
   restoreSessionBackupTabs
 } from '../services/chromeTabsBridge'
 import {
+  countRemainingNormalSessionCookies,
   persistAllNormalSessionCookies,
   persistSingleSessionCookie
 } from '../services/sessionCookieKeeper'
@@ -588,6 +589,19 @@ chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
 
   if (message.type === 'NEXO_PM_COMMAND' && message.command) {
     void profileManager.sendCommand(message.command).then((result) => sendResponse({ ok: true, result }))
+    return true
+  }
+
+  if (message.type === 'NEXO_SYNC_SESSION_COOKIES_NOW') {
+    void (async () => {
+      try {
+        const res = await persistAllNormalSessionCookies()
+        const remaining = await countRemainingNormalSessionCookies()
+        sendResponse({ ok: true, updated: res.updated, failed: res.failed, remaining })
+      } catch {
+        sendResponse({ ok: false, updated: 0, failed: 0, remaining: 0 })
+      }
+    })()
     return true
   }
 })

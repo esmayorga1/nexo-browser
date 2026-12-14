@@ -300,6 +300,37 @@ export async function persistAllNormalSessionCookies(
   return { updated, failed }
 }
 
+export async function countRemainingNormalSessionCookies(): Promise<number> {
+  if (typeof chrome === 'undefined' || !chrome.cookies?.getAll) {
+    return 0
+  }
+  const normalStores = await resolveNormalCookieStoreIds()
+  const seen = new Set<string>()
+  for (const storeId of normalStores) {
+    try {
+      const regular = await chrome.cookies.getAll({ storeId, session: true })
+      for (const c of regular) {
+        seen.add(`${c.storeId}|${c.domain}|${c.path}|${c.name}|`)
+      }
+    } catch {
+      // Ignorar
+    }
+    try {
+      const partitioned = await chrome.cookies.getAll({
+        storeId,
+        session: true,
+        partitionKey: {}
+      })
+      for (const c of partitioned) {
+        seen.add(`${c.storeId}|${c.domain}|${c.path}|${c.name}|${c.partitionKey?.topLevelSite ?? ''}`)
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+  return seen.size
+}
+
 /**
  * Convierte de inmediato una sola cookie efímera recién creada/actualizada en persistente
  * si pertenece a una tienda de cookies normal (no-incógnito).
