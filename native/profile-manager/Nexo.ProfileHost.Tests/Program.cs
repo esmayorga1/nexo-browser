@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Nexo.ChromeLauncher;
 using Nexo.ProfileHost.Core;
 using Nexo.ProfileHost.Win32;
 
@@ -154,6 +155,7 @@ internal static class Program
         Run("8. Recuperación automática ante desconexión de perfil activo y caída persistida", TestDisconnectAndCrashRecovery);
         Run("9. Reordenamiento, edición de metadatos, inicio automático y baja de perfil", TestMetadataOrderAutostartAndUnregister);
         Run("10. Registro técnico sanitizado libre de información sensible", TestSanitizedLogger);
+        Run("11. Reutilización de ventana activa por perfil en Nexo.ChromeLauncher", TestChromeLauncherProfileWindowMatching);
 
         Console.WriteLine();
         Console.WriteLine($"RESUMEN: {_passed} aprobadas, {_failed} fallidas.");
@@ -653,5 +655,63 @@ internal static class Program
         {
             Cleanup(tempDir);
         }
+    }
+
+    private static void TestChromeLauncherProfileWindowMatching()
+    {
+        var winDefault = new NativeWindowInfo(0xA001, 7000, "chrome.exe", "Chrome_WidgetWin_1", true, true, false, true, false, 0, 0, 1920, 1080, 96, 1);
+        var winProfile1 = new NativeWindowInfo(0xA002, 7000, "chrome.exe", "Chrome_WidgetWin_1", true, true, false, false, true, 100, 100, 1280, 800, 96, 1);
+        var winDefaultMinimized = new NativeWindowInfo(0xA003, 7000, "chrome.exe", "Chrome_WidgetWin_1", true, true, true, false, false, 0, 0, 1280, 800, 96, 1);
+
+        var aumids = new Dictionary<long, string?>
+        {
+            [0xA001] = "Chrome",
+            [0xA002] = "Chrome.UserData.Profile1",
+            [0xA003] = "Chrome.UserData.Default"
+        };
+
+        var emptyState = new LauncherState();
+
+        // 1. Con solo Profile 1 abierto, buscar Default NO debe enfocar Profile 1
+        long onlyOtherProfile = ProfileWindowMatcher.FindExistingWindowForProfile(
+            "Default",
+            [winProfile1],
+            emptyState,
+            h => aumids.GetValueOrDefault(h));
+        Assert(onlyOtherProfile == 0, "Default no debe confundirse con una ventana de Profile 1.");
+
+        // 2. Con Default y Profile 1 abiertos, Default encuentra 0xA001 y Profile 1 encuentra 0xA002
+        long foundDefault = ProfileWindowMatcher.FindExistingWindowForProfile(
+            "Default",
+            [winProfile1, winDefaultMinimized, winDefault],
+            emptyState,
+            h => aumids.GetValueOrDefault(h));
+        Assert(foundDefault == 0xA001, "Debe reutilizar la ventana activa no minimizada de Default.");
+
+        long foundProfile1 = ProfileWindowMatcher.FindExistingWindowForProfile(
+            "Profile 1",
+            [winDefault, winProfile1],
+            emptyState,
+            h => aumids.GetValueOrDefault(h));
+        Assert(foundProfile1 == 0xA002, "Debe localizar exactamente la ventana de Profile 1 por AppUserModelID.");
+
+        // 3. Si una ventana de Default está minimizada y es la única del perfil, igual debe encontrarla para restaurarla
+        long foundMin = ProfileWindowMatcher.FindExistingWindowForProfile(
+            "Default",
+            [winProfile1, winDefaultMinimized],
+            emptyState,
+            h => aumids.GetValueOrDefault(h));
+        Assert(foundMin == 0xA003, "Debe localizar la ventana minimizada de Default para restaurarla.");
+
+        // 4. Persistencia de HWND rastreado: si la ventana registrada sigue viva, prioriza ese HWND aunque esté oculto
+        var hiddenDefault = new NativeWindowInfo(0xA004, 7000, "chrome.exe", "Chrome_WidgetWin_1", false, false, false, false, false, 0, 0, 1280, 800, 96, 1);
+        var state = new LauncherState();
+        LauncherStateStore.RecordWindow(state, "Default", 0xA004, "Chrome", [0xA004]);
+        long foundTracked = ProfileWindowMatcher.FindExistingWindowForProfile(
+            "Default",
+            [winProfile1, hiddenDefault],
+            state,
+            h => h == 0xA004 ? "Chrome" : aumids.GetValueOrDefault(h));
+        Assert(foundTracked == 0xA004, "Debe encontrar y restaurar la ventana registrada de Default incluso si estaba oculta.");
     }
 }

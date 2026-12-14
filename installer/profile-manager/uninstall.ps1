@@ -36,7 +36,8 @@ Write-Host "Paso 3/4: Limpiando registro HKCU..." -ForegroundColor Cyan
 $regPaths = @(
     "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$hostName",
     "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$hostName",
-    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$hostName"
+    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$hostName",
+    "HKCU:\Software\Classes\lnkfile\shell\NexoNewWindow"
 )
 foreach ($rp in $regPaths) {
     if (Test-Path $rp) {

@@ -11,5 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Nexo.ProfileHost.Core\Nexo.ProfileHost.Core.csproj" />
     <ProjectReference Include="..\Nexo.ProfileHost.Win32\Nexo.ProfileHost.Win32.csproj" />
+    <ProjectReference Include="..\Nexo.ChromeLauncher\Nexo.ChromeLauncher.csproj" />
   </ItemGroup>
 </Project>

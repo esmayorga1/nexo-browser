@@ -6,9 +6,11 @@ namespace Nexo.ChromeLauncher;
 
 /// <summary>
 /// Lanzador ligero de Windows para el acceso directo "Nexo Chrome".
-/// Abre directamente el perfil indicado de Google Chrome y, cuando aparece la
-/// ventana nueva de Chrome en primer plano, envía Alt+B exclusivamente a esa
-/// ventana para abrir automáticamente la barra lateral Nexo.
+/// - Si el perfil ya tiene una ventana de Chrome abierta y no se solicitó --new-window,
+///   restaura y trae al frente la ventana existente sin abrir ventanas ni pestañas duplicadas.
+/// - Si el perfil no está abierto (o se usa clic derecho -> "Nuevo Nexo" / --new-window),
+///   abre Chrome en ese perfil, guarda la referencia de la ventana y envía Alt+B de forma
+///   segura a esa ventana nueva para abrir automáticamente la barra lateral Nexo.
 /// </summary>
 internal static class Program
 {
@@ -71,7 +73,12 @@ internal static class Program
     public static int Main(string[] args)
     {
         string profileDirectory = "Default";
+        string shortcutName = "Nexo Chrome";
+        string? iconPath = null;
         int delayMs = 1400;
+        bool forceNewWindow = false;
+        bool setupShortcutMode = false;
+        bool registerJumpListOnly = false;
         var extraUrls = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -81,7 +88,28 @@ internal static class Program
                  arg.Equals("-p", StringComparison.OrdinalIgnoreCase)) &&
                 i + 1 < args.Length)
             {
-                profileDirectory = args[++i].Trim();
+                profileDirectory = SanitizeProfileName(args[++i]);
+            }
+            else if (arg.Equals("--new-window", StringComparison.OrdinalIgnoreCase) ||
+                     arg.Equals("-n", StringComparison.OrdinalIgnoreCase))
+            {
+                forceNewWindow = true;
+            }
+            else if (arg.Equals("--setup-shortcut", StringComparison.OrdinalIgnoreCase))
+            {
+                setupShortcutMode = true;
+            }
+            else if (arg.Equals("--register-jumplist", StringComparison.OrdinalIgnoreCase))
+            {
+                registerJumpListOnly = true;
+            }
+            else if (arg.Equals("--name", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                shortcutName = args[++i].Trim();
+            }
+            else if (arg.Equals("--icon", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                iconPath = args[++i].Trim();
             }
             else if (arg.Equals("--delay-ms", StringComparison.OrdinalIgnoreCase) &&
                      i + 1 < args.Length &&
@@ -97,19 +125,66 @@ internal static class Program
             }
         }
 
+        ShellShortcutAndJumpList.ApplyCurrentProcessAppUserModelId(profileDirectory);
+
+        string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Nexo.ChromeLauncher.exe");
+        string effectiveIcon = ResolveIconPath(iconPath, exePath);
+
+        if (setupShortcutMode)
+        {
+            return RunSetupShortcut(profileDirectory, shortcutName, exePath, effectiveIcon);
+        }
+
+        if (registerJumpListOnly)
+        {
+            bool ok = ShellShortcutAndJumpList.RegisterJumpList(profileDirectory, exePath, effectiveIcon);
+            return ok ? 0 : 3;
+        }
+
+        // Mantener actualizada la Jump List ("Nuevo Nexo") de forma silenciosa
+        ShellShortcutAndJumpList.RegisterJumpList(profileDirectory, exePath, effectiveIcon);
+
+        var controller = new Win32WindowController();
+        var allBrowserWindows = controller.EnumerateBrowserWindows(includeHidden: true);
+        var validChromeHwnds = allBrowserWindows
+            .Where(w => w.ProcessName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase))
+            .Select(w => w.Hwnd)
+            .ToHashSet();
+
+        var state = LauncherStateStore.Load();
+
+        // 1. Si no se pidió nueva ventana ni URLs externas, enfocar la ventana existente de este perfil
+        if (!forceNewWindow && extraUrls.Count == 0)
+        {
+            long existingProfileHwnd = ProfileWindowMatcher.FindExistingWindowForProfile(
+                profileDirectory,
+                allBrowserWindows,
+                state,
+                WindowAumidReader.TryGetWindowAppUserModelId);
+
+            if (existingProfileHwnd != 0 && controller.IsValidBrowserWindow(existingProfileHwnd))
+            {
+                string? observedAumid = WindowAumidReader.TryGetWindowAppUserModelId(existingProfileHwnd);
+                LauncherStateStore.RecordWindow(state, profileDirectory, existingProfileHwnd, observedAumid, validChromeHwnds);
+                LauncherStateStore.Save(state);
+
+                controller.RestoreAndActivateWindow(existingProfileHwnd);
+                return 0;
+            }
+        }
+
+        // 2. No había ventana abierta del perfil, se solicitó "Nuevo Nexo" (--new-window) o se pasó una URL
         string? chromePath = FindChromeExecutable();
         if (chromePath is null)
         {
             return 1;
         }
 
-        var controller = new Win32WindowController();
-        var existingChromeHwnds = controller
-            .EnumerateBrowserWindows(includeHidden: true)
-            .Select(w => w.Hwnd)
-            .ToHashSet();
-
         string arguments = $"--profile-directory=\"{profileDirectory}\"";
+        if (forceNewWindow)
+        {
+            arguments += " --new-window";
+        }
         foreach (string url in extraUrls)
         {
             arguments += $" \"{url}\"";
@@ -130,14 +205,17 @@ internal static class Program
             return 2;
         }
 
-        // Esperar hasta 8 segundos a que aparezca una ventana NUEVA de Chrome para este perfil.
-        // Si no aparece una ventana nueva (el perfil ya estaba abierto), no enviamos Alt+B para no cerrar
-        // una barra lateral Nexo que ya estuviera abierta.
-        long newHwnd = WaitForNewChromeWindow(controller, existingChromeHwnds, TimeSpan.FromSeconds(8));
+        // Esperar hasta 8 segundos a que aparezca la ventana NUEVA de Chrome para este perfil
+        long newHwnd = WaitForNewChromeWindow(controller, validChromeHwnds, TimeSpan.FromSeconds(8));
         if (newHwnd == 0)
         {
             return 0;
         }
+
+        string? newWindowAumid = WindowAumidReader.TryGetWindowAppUserModelId(newHwnd);
+        validChromeHwnds.Add(newHwnd);
+        LauncherStateStore.RecordWindow(state, profileDirectory, newHwnd, newWindowAumid, validChromeHwnds);
+        LauncherStateStore.Save(state);
 
         // Esperar a que Chrome cargue la extensión Nexo y restaure las pestañas iniciales
         Thread.Sleep(delayMs);
@@ -154,7 +232,7 @@ internal static class Program
             Thread.Sleep(200);
         }
 
-        // Medida de seguridad: jamás enviar Alt+B si el usuario cambió a otra aplicación (Word, VS Code, etc.)
+        // Medida de seguridad: jamás enviar Alt+B si el usuario cambió a otra aplicación
         if (controller.GetForegroundWindowHandle() != newHwnd)
         {
             return 0;
@@ -162,6 +240,72 @@ internal static class Program
 
         SendAltB();
         return 0;
+    }
+
+    private static int RunSetupShortcut(
+        string profileDirectory,
+        string shortcutName,
+        string exePath,
+        string iconPath)
+    {
+        try
+        {
+            string appId = ShellShortcutAndJumpList.GetShortcutAppUserModelId(profileDirectory);
+            string workingDir = Path.GetDirectoryName(exePath) ?? string.Empty;
+            string arguments = $"--profile \"{profileDirectory}\"";
+            string description = $"Abrir Nexo Chrome ({profileDirectory}). Si ya está abierto, enfoca la ventana activa.";
+
+            string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string startMenuDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Microsoft", "Windows", "Start Menu", "Programs");
+
+            string[] targets =
+            [
+                Path.Combine(desktopDir, $"{shortcutName}.lnk"),
+                Path.Combine(startMenuDir, $"{shortcutName}.lnk")
+            ];
+
+            foreach (string lnkPath in targets)
+            {
+                ShellShortcutAndJumpList.CreateShortcutWithAppId(
+                    shortcutPath: lnkPath,
+                    targetPath: exePath,
+                    arguments: arguments,
+                    workingDirectory: workingDir,
+                    iconPath: iconPath,
+                    description: description,
+                    appUserModelId: appId);
+            }
+
+            ShellShortcutAndJumpList.RegisterJumpList(profileDirectory, exePath, iconPath);
+            return 0;
+        }
+        catch
+        {
+            return 4;
+        }
+    }
+
+    private static string SanitizeProfileName(string raw)
+    {
+        string cleaned = raw.Replace("\"", string.Empty).Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? "Default" : cleaned;
+    }
+
+    private static string ResolveIconPath(string? explicitIconPath, string exePath)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitIconPath) && File.Exists(explicitIconPath))
+        {
+            return explicitIconPath;
+        }
+
+        string installedIcon = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "NexoProfileManager",
+            "nexo.ico");
+
+        return File.Exists(installedIcon) ? installedIcon : exePath;
     }
 
     private static long WaitForNewChromeWindow(
